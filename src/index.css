@@ -1,0 +1,100 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+/* Watermark positioning in screen preview */
+.pdf-watermark {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+
+/* On screen, confine watermark visual to the preview container */
+@media screen {
+  #pdf-print-root .pdf-watermark {
+    position: sticky;
+    top: 40vh;
+    height: 0;
+    overflow: visible;
+    z-index: 20;
+  }
+}
+
+/* ==================== PRINT / PDF ENGINE ==================== */
+@page {
+  size: A4 portrait;
+  margin: 10mm 8mm 10mm 8mm;
+}
+
+@page :first {
+  margin: 0;
+}
+
+@media print {
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .pdf-page-break {
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .pdf-page-break-before {
+    break-before: page;
+    page-break-before: always;
+  }
+
+  .pdf-question-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* Watermark repeats on every printed page */
+  .pdf-watermark {
+    position: fixed !important;
+    top: 50% !important;
+    left: 50% !important;
+    transform: translate(-50%, -50%) !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    z-index: 9999 !important;
+  }
+
+  /* Hide watermark on full-bleed cover page */
+  .pdf-cover-page {
+    z-index: 10000 !important;
+    position: relative !important;
+  }
+
+  /* Table footer repeats automatically at the bottom of every content page */
+  .pdf-layout-table {
+    width: 100%;
+  }
+
+  .pdf-repeating-footer {
+    display: table-footer-group;
+  }
+
+  a {
+    text-decoration: none;
+  }
+}
