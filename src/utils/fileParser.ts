@@ -2,9 +2,8 @@ import * as pdfjsLib from 'pdfjs-dist';
 import mammoth from 'mammoth';
 import { QuestionItem } from '../types';
 
-// Use CDN worker so Vite/Vercel builds never hit worker bundling issues
-pdfjsLib.GlobalWorkerOptions.workerSrc =
-  `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+// Dynamic worker URL matching installed pdfjs-dist version (prevents API/Worker mismatch)
+pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
 
 export interface ParsedSingleLang {
   titleGuess: string;
@@ -16,7 +15,9 @@ export interface ParsedSingleLang {
 /**
  * Fetch remote PDF or DOCX (supports Google Drive share links via /api/fetch-file)
  */
-export async function fetchRemoteFileAsArrayBuffer(url: string): Promise<{ buffer: ArrayBuffer; isDocx: boolean; name: string }> {
+export async function fetchRemoteFileAsArrayBuffer(
+  url: string
+): Promise<{ buffer: ArrayBuffer; isDocx: boolean; name: string }> {
   const trimmed = url.trim();
   const apiUrl = `/api/fetch-file?url=${encodeURIComponent(trimmed)}`;
   const res = await fetch(apiUrl);
@@ -54,6 +55,7 @@ export async function extractTextFromDocx(buffer: ArrayBuffer): Promise<string> 
 
 /**
  * Extract text from a PDF ArrayBuffer using pdfjs-dist with smart 2-column detection
+ * and Devanagari spacing / chhoti-i matra cleanup
  */
 export async function extractTextFromPdf(buffer: ArrayBuffer): Promise<string> {
   const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
@@ -79,14 +81,12 @@ export async function extractTextFromPdf(buffer: ArrayBuffer): Promise<string> {
       }
     }
 
-    // Detect if page has 2-column layout by checking distribution around horizontal center
     const midX = viewport.width / 2;
     const leftItems = items.filter((it) => it.x + it.w / 2 < midX - 10);
     const rightItems = items.filter((it) => it.x > midX - 5);
     const isTwoColumn = leftItems.length > 15 && rightItems.length > 15;
 
     const sortLines = (arr: Item[]) => {
-      // Group by Y (within 5pt tolerance), descending Y (top to bottom)
       const sorted = [...arr].sort((a, b) => b.y - a.y || a.x - b.x);
       const lines: Item[][] = [];
       for (const it of sorted) {
@@ -98,24 +98,35 @@ export async function extractTextFromPdf(buffer: ArrayBuffer): Promise<string> {
         }
       }
       return lines
-        .map((line) =>
-          line
-            .sort((a, b) => a.x - b.x)
-            .map((it) => it.str)
-            .join(' ')
+        .map((line) => {
+          const ordered = line.sort((a, b) => a.x - b.x);
+          let out = '';
+          for (let i = 0; i < ordered.length; i++) {
+            const curr = ordered[i];
+            if (i > 0) {
+              const prev = ordered[i - 1];
+              const gap = curr.x - (prev.x + prev.w);
+              if (gap > 2.2) out += ' ';
+            }
+            out += curr.str;
+          }
+          // Fix visual chhoti 'ि' matra ordering in Devanagari PDFs
+          return out
+            .replace(/\u093F([\u0915-\u0939](?:\u094D[\u0915-\u0939])*)/g, '$1\u093F')
             .replace(/\s+/g, ' ')
-            .trim()
-        )
+            .trim();
+        })
         .join('\n');
     };
 
     if (isTwoColumn) {
-      // Header items near top (top 10% of page) go first
       const topCutoff = viewport.height * 0.88;
       const header = items.filter((it) => it.y >= topCutoff);
       const bodyLeft = leftItems.filter((it) => it.y < topCutoff);
       const bodyRight = rightItems.filter((it) => it.y < topCutoff);
-      pageTexts.push([sortLines(header), sortLines(bodyLeft), sortLines(bodyRight)].filter(Boolean).join('\n'));
+      pageTexts.push(
+        [sortLines(header), sortLines(bodyLeft), sortLines(bodyRight)].filter(Boolean).join('\n')
+      );
     } else {
       pageTexts.push(sortLines(items));
     }
@@ -125,7 +136,7 @@ export async function extractTextFromPdf(buffer: ArrayBuffer): Promise<string> {
 }
 
 /**
- * Optional Gemini Vision AI OCR for legacy-font Hindi / Math PDFs (like PW DPPs)
+ * Optional Gemini Vision AI OCR for legacy-font Hindi / Math PDFs
  */
 export async function extractQuestionsWithGeminiOcr(
   buffer: ArrayBuffer,
@@ -136,7 +147,7 @@ export async function extractQuestionsWithGeminiOcr(
   const pdf = await loadingTask.promise;
 
   const images: { mime_type: string; data: string }[] = [];
-  const maxPages = Math.min(pdf.numPages, 12); // Safety cap per single chapter PDF
+  const maxPages = Math.min(pdf.numPages, 12);
 
   for (let p = 1; p <= maxPages; p++) {
     const page = await pdf.getPage(p);
@@ -171,10 +182,7 @@ Return STRICT JSON ONLY with this exact schema (no markdown fences):
   const body = {
     contents: [
       {
-        parts: [
-          { text: prompt },
-          ...images.map((img) => ({ inline_data: img })),
-        ],
+        parts: [{ text: prompt }, ...images.map((img) => ({ inline_data: img }))],
       },
     ],
     generationConfig: {
@@ -264,44 +272,62 @@ function cleanNoise(raw: string): string {
 }
 
 /**
- * Parse raw extracted text into Questions, Answer Key, and Solutions
+ * Parse raw extracted text (PDF or DOCX) into Questions, Answer Key, and Solutions.
+ * Supports:
+ *  - Numbered questions with or without space/tab: "1. Text", "1.\tText", "1.Text", "Q1 Text", "Q4The"
+ *  - Answer Key WITH heading ("Answer Key") OR WITHOUT heading (consecutive "1. (C)" lines)
+ *  - Solutions WITH heading ("Hints & Solutions") OR WITHOUT heading ("1. Text Solution:" / "Q1 Text Solution:")
  */
 export function parseRawPaperText(rawText: string): ParsedSingleLang {
   const text = cleanNoise(rawText);
   const firstLines = text.split('\n').slice(0, 3);
   const titleGuess =
-    firstLines.find((l) => l.length > 2 && l.length < 60 && !/^Q\.?\s*1/i.test(l) && !/^1\./.test(l)) ||
-    'New Chapter';
+    firstLines.find(
+      (l) =>
+        l.length > 2 &&
+        l.length < 60 &&
+        !/^(?:Q\.?\s*)?1[\.\)]/i.test(l) &&
+        !/^Q\.?\s*1\b/i.test(l)
+    ) || 'New Chapter';
 
-  const ansMatch = text.match(/(?:Ans\s*w\s*er\s*K\s*e\s*y|Answer\s+Key)/i);
-  const solMatch = text.match(/(?:Hints\s*&\s*S\s*olutions|Hints\s+and\s+Solutions|Detailed\s+Solutions|Solutions\s*:)/i);
+  // 1. Detect Solution section (explicit heading OR first "1. Text Solution:" / "Q1 Text Solution:")
+  const solHeading = text.match(
+    /(?:Hints\s*&\s*S\s*olutions|Hints\s+and\s+Solutions|Detailed\s+Solutions|Solutions\s*:)/i
+  );
+  const solFirstItem = text.match(
+    /(?:^|\n)\s*(?:Q\.?\s*)?1\s*[\.:\)]?\s*(?:Text\s*)?Solution\s*:/i
+  );
 
-  let qPart = text;
-  let ansPart = '';
-  let solPart = '';
-
-  const ansIdx = ansMatch?.index ?? -1;
-  const solIdx = solMatch?.index ?? -1;
-
-  if (ansIdx >= 0 && solIdx >= 0) {
-    if (ansIdx < solIdx) {
-      qPart = text.slice(0, ansIdx);
-      ansPart = text.slice(ansIdx + ansMatch![0].length, solIdx);
-      solPart = text.slice(solIdx + solMatch![0].length);
-    } else {
-      qPart = text.slice(0, solIdx);
-      solPart = text.slice(solIdx + solMatch![0].length, ansIdx);
-      ansPart = text.slice(ansIdx + ansMatch![0].length);
-    }
-  } else if (ansIdx >= 0) {
-    qPart = text.slice(0, ansIdx);
-    ansPart = text.slice(ansIdx + ansMatch![0].length);
-  } else if (solIdx >= 0) {
-    qPart = text.slice(0, solIdx);
-    solPart = text.slice(solIdx + solMatch![0].length);
+  let solIdx = -1;
+  let solSkip = 0;
+  if (solHeading && solHeading.index !== undefined) {
+    solIdx = solHeading.index;
+    solSkip = solHeading[0].length;
+  } else if (solFirstItem && solFirstItem.index !== undefined) {
+    solIdx = solFirstItem.index;
+    solSkip = 0;
   }
 
-  // Parse Answer Key: Q1 (C), Q1. C, 1. (C), 1) B
+  const beforeSol = solIdx >= 0 ? text.slice(0, solIdx) : text;
+  const solPart = solIdx >= 0 ? text.slice(solIdx + solSkip) : '';
+
+  // 2. Detect Answer Key section (explicit heading OR 3+ consecutive "1. (C)" / "Q1 (C)" lines)
+  const ansHeading = beforeSol.match(/(?:Ans\s*w\s*er\s*K\s*e\s*y|Answer\s+Key)/i);
+  const ansBlock = beforeSol.match(
+    /(?:^|\n)((?:\s*(?:Q\.?\s*)?\d+\s*[\.:\-\)]?\s*\([A-Da-d]\)\s*(?:\n|$)){3,})/
+  );
+
+  let qPart = beforeSol;
+  let ansPart = '';
+  if (ansHeading && ansHeading.index !== undefined) {
+    qPart = beforeSol.slice(0, ansHeading.index);
+    ansPart = beforeSol.slice(ansHeading.index + ansHeading[0].length);
+  } else if (ansBlock && ansBlock.index !== undefined) {
+    qPart = beforeSol.slice(0, ansBlock.index);
+    ansPart = beforeSol.slice(ansBlock.index);
+  }
+
+  // 3. Parse Answer Key
   const answers: Record<number, string> = {};
   const ansRegex = /(?:Q\.?\s*)?(\d+)\s*[\.:\-\)]?\s*\(?([A-Da-d])\)?/g;
   let am: RegExpExecArray | null;
@@ -309,20 +335,24 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
     answers[Number(am[1])] = am[2].toUpperCase();
   }
 
-  // Parse Solutions: Q1 Text Solution: ... or Q1. Solution: ...
+  // 4. Parse Solutions ("Q1 Text Solution:" OR "1. Text Solution:")
   const solutions: Record<number, string> = {};
-  const solBlocks = solPart.split(/(?=(?:^|\n)\s*Q\.?\s*\d+\s*(?:Text\s*)?Solution\s*:?)/i);
+  const solBlocks = solPart.split(
+    /(?=(?:^|\n)\s*(?:Q\.?\s*\d+|\d+\s*[\.:\)])\s*(?:Text\s*)?Solution\s*:?)/i
+  );
   for (const blk of solBlocks) {
-    const sm = blk.match(/^\s*Q\.?\s*(\d+)\s*(?:Text\s*)?Solution\s*:?\s*([\s\S]*)/i);
+    const sm = blk.match(
+      /^\s*(?:Q\.?\s*(\d+)|(\d+)\s*[\.:\)])\s*(?:Text\s*)?Solution\s*:?\s*([\s\S]*)/i
+    );
     if (sm) {
-      solutions[Number(sm[1])] = sm[2].trim();
+      solutions[Number(sm[1] || sm[2])] = sm[3].trim();
     }
   }
 
-  // Parse Questions: handles Q1, Q1., Q4The (missing space), 1., 1)
+  // 5. Parse Questions (handles Q1, Q4The, 1. Text, 1.\tText, 1.Text, Hindi start)
   const questions: ParsedSingleLang['questions'] = {};
   const qBlocks = qPart.split(
-    /(?=(?:^|\n)\s*(?:Q\.?\s*\d+(?:\s|[\.:\)]|(?=[A-Za-z\u0900-\u097FΔ]))|\d+[\.\)]\s+))/
+    /(?=(?:^|\n)\s*(?:Q\.?\s*\d+(?:\s|[\.:\)]|(?=[A-Za-z\u0900-\u097FΔ]))|\d+[\.\)](?:\s+|(?=[A-Za-z\u0900-\u097FΔ]))))/
   );
 
   for (const blk of qBlocks) {
@@ -331,7 +361,6 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
     const qnum = Number(qm[1] || qm[2]);
     let body = qm[3].trim();
 
-    // Check inline Correct Ans inside question block too
     const inlineAns = body.match(/Correct\s*Ans\s*:\s*\(?([A-Da-d])\)?/i);
     if (inlineAns) {
       answers[qnum] = inlineAns[1].toUpperCase();
@@ -349,7 +378,8 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
       for (let i = 0; i < optMatches.length; i++) {
         const key = (optMatches[i][1] || optMatches[i][2]) as 'A' | 'B' | 'C' | 'D';
         const start = (optMatches[i].index ?? 0) + optMatches[i][0].length;
-        const end = i + 1 < optMatches.length ? (optMatches[i + 1].index ?? optsStr.length) : optsStr.length;
+        const end =
+          i + 1 < optMatches.length ? (optMatches[i + 1].index ?? optsStr.length) : optsStr.length;
         opts[key] = optsStr.slice(start, end).replace(/\s+/g, ' ').trim();
       }
     }
