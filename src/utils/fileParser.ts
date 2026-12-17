@@ -4,7 +4,7 @@ import { QuestionItem } from '../types';
 
 // Use CDN worker so Vite/Vercel builds never hit worker bundling issues
 pdfjsLib.GlobalWorkerOptions.workerSrc =
-  'https://unpkg.com/pdfjs-dist@4.4.168/build/pdf.worker.min.mjs';
+  `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
 
 export interface ParsedSingleLang {
   titleGuess: string;
