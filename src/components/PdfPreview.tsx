@@ -422,6 +422,7 @@ export const PdfPreview: React.FC<PdfPreviewProps> = ({ chapters, config }) => {
                               </span>
                               <MathText
                                 text={q.enText}
+                                className="whitespace-pre-line"
                                 style={{ color: colors.englishQuestion }}
                               />
                             </div>
@@ -444,6 +445,7 @@ export const PdfPreview: React.FC<PdfPreviewProps> = ({ chapters, config }) => {
                               )}
                               <MathText
                                 text={q.hiText}
+                                className="whitespace-pre-line"
                                 style={{ color: colors.hindiQuestion }}
                               />
                             </div>

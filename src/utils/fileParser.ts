@@ -14,6 +14,7 @@ export interface ParsedPassage {
 
 export interface ParsedSingleLang {
   titleGuess: string;
+  questionOrder: number[];
   questions: Record<
     number,
     {
@@ -601,6 +602,7 @@ Return STRICT JSON ONLY with this exact schema (no markdown fences):
 
   return {
     titleGuess,
+    questionOrder: Object.keys(allQuestions).map(Number),
     questions: allQuestions,
     passages: allPassages,
     answers: allAnswers,
@@ -724,7 +726,45 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
   const tokenRegex =
     /(?:^|\n)\s*(?:((?:Directions?|निर्देश)\s*(?:for\s*)?(?:\(\s*(?:Q\.?\s*|प्र\.?\s*)?\d+(?:\s*[-–—toसे]+\s*(?:Q\.?\s*|प्र\.?\s*)?\d+)?\s*\)|(?:Q\.?\s*)?\d+\s*[-–—toसे]+\s*(?:Q\.?\s*)?\d+)\s*[:.\-]?|(?:Directions?|निर्देश|Passage|गद्यांश|Data\s+Interpretation)\s*[:\-])|(?:Q\.?\s*(\d+)(?=\s|[.:)]|[A-Za-z\u0900-\u097FΔ])|(\d+)[.)](?=\s+|[A-Za-z\u0900-\u097FΔ])))/gi;
 
-  const matches = [...qPart.matchAll(tokenRegex)];
+  const rawMatches = [...qPart.matchAll(tokenRegex)];
+
+  // Filter out numbered sub-statements (e.g. "1. Rigveda...", "2. Dholavira...", "3. Ashvamedha...")
+  // that appear INSIDE a question before its (A)/(B)/(C)/(D) options.
+  const matches: RegExpMatchArray[] = [];
+  let lastAcceptedQNum: number | null = null;
+  let lastAcceptedQEnd = 0;
+
+  for (const m of rawMatches) {
+    if (m[1]) {
+      // Direction / Passage header: always keep
+      matches.push(m);
+      continue;
+    }
+    const isExplicitQ = Boolean(m[2]);
+    const qnum = Number(m[2] || m[3]);
+    const matchStart = m.index ?? 0;
+
+    if (lastAcceptedQNum !== null) {
+      const textSinceLastQ = qPart.slice(lastAcceptedQEnd, matchStart);
+      const prevHasOptions = /(?:\(A\)|\bA\))\s*/.test(textSinceLastQ);
+
+      // Rule 1: If qnum <= lastAcceptedQNum (e.g. "1., 2., 3." inside Q35), it's a sub-statement, NOT a new question
+      if (qnum <= lastAcceptedQNum) {
+        continue;
+      }
+      // Rule 2: If previous question hasn't even reached Option (A) yet and this isn't an explicit "Q2" marker,
+      // then "2.", "3." are sub-statements inside Q1
+      if (!prevHasOptions && !isExplicitQ) {
+        continue;
+      }
+    }
+
+    matches.push(m);
+    lastAcceptedQNum = qnum;
+    lastAcceptedQEnd = matchStart + m[0].length;
+  }
+
+  const questionOrder: number[] = [];
   const questions: ParsedSingleLang['questions'] = {};
   const passages: Record<number, ParsedPassage> = {};
   let pendingPassage: ParsedPassage | null = null;
@@ -811,15 +851,28 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
 
       const { text: qText, imageDataUrl } = extractEmbeddedImage(qTextRaw);
 
+      const formattedQText = qText
+        .split(/\n+/)
+        .map((line) => line.replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+        .reduce((acc, line, i) => {
+          if (i === 0) return line;
+          const isSubItem = /^(?:\d+[.)]|[IVX]+[.)]|Statement\s*\d+|कथन\s*\d+|List\s*[-–]?\s*[I12]|सूची)/i.test(line);
+          return acc + (isSubItem ? '\n' : ' ') + line;
+        }, '');
+
+      if (!(qnum in questions)) {
+        questionOrder.push(qnum);
+      }
       questions[qnum] = {
-        text: qText.replace(/\n+/g, ' ').replace(/\s+/g, ' ').trim(),
+        text: formattedQText,
         options: opts,
         imageDataUrl,
       };
     }
   }
 
-  return { titleGuess, questions, passages, answers, solutions };
+  return { titleGuess, questionOrder, questions, passages, answers, solutions };
 }
 
 /**
@@ -829,13 +882,29 @@ export function mergeBilingualPapers(
   enData: ParsedSingleLang | null,
   hiData: ParsedSingleLang | null
 ): QuestionItem[] {
-  const numSet = new Set<number>();
-  if (enData) Object.keys(enData.questions).forEach((k) => numSet.add(Number(k)));
-  if (hiData) Object.keys(hiData.questions).forEach((k) => numSet.add(Number(k)));
+  const orderedNums: number[] = [];
+  const seen = new Set<number>();
+  const addNum = (n: number) => {
+    if (!seen.has(n)) {
+      seen.add(n);
+      orderedNums.push(n);
+    }
+  };
 
-  const sortedNums = Array.from(numSet).sort((a, b) => a - b);
+  if (enData) {
+    const enOrder = enData.questionOrder?.length
+      ? enData.questionOrder
+      : Object.keys(enData.questions).map(Number);
+    enOrder.forEach(addNum);
+  }
+  if (hiData) {
+    const hiOrder = hiData.questionOrder?.length
+      ? hiData.questionOrder
+      : Object.keys(hiData.questions).map(Number);
+    hiOrder.forEach(addNum);
+  }
 
-  return sortedNums.map((num, idx) => {
+  return orderedNums.map((num, idx) => {
     const enQ = enData?.questions[num];
     const hiQ = hiData?.questions[num];
     const enP = enData?.passages?.[num];
