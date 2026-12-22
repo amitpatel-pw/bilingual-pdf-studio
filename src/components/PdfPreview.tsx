@@ -392,7 +392,15 @@ export const PdfPreview: React.FC<PdfPreviewProps> = ({ chapters, config }) => {
                           )}
 
                           <article
-                            className="pdf-question-card pb-3 border-b border-slate-200/90"
+                            className="pdf-question-card pb-3"
+                            style={{
+                              borderBottom:
+                                (config.questionSeparator || 'dotted') === 'none'
+                                  ? 'none'
+                                  : `1.5px ${config.questionSeparator || 'dotted'} ${
+                                      colors.questionSeparatorColor || '#94a3b8'
+                                    }`,
+                            }}
                           >
                             {q.questionImageDataUrl && (
                               <div className="mb-2 pl-4">

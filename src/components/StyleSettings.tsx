@@ -146,6 +146,26 @@ export const StyleSettings: React.FC<StyleSettingsProps> = ({ config, setConfig 
               <option value="large">Large (Easy reading)</option>
             </select>
           </div>
+          <div className="col-span-2">
+            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+              Question Separator Line (2 Questions ke beech)
+            </label>
+            <select
+              value={config.questionSeparator || 'dotted'}
+              onChange={(e) =>
+                setConfig((p) => ({
+                  ...p,
+                  questionSeparator: e.target.value as DocumentConfig['questionSeparator'],
+                }))
+              }
+              className="w-full rounded-md border border-slate-300 px-2 py-1 text-xs bg-white"
+            >
+              <option value="dotted">Dotted Line (••••••••••••••)</option>
+              <option value="dashed">Dashed Line (- - - - - - - -)</option>
+              <option value="solid">Solid Line (──────────────)</option>
+              <option value="none">No Line (Blank Space)</option>
+            </select>
+          </div>
         </div>
 
         <div className="space-y-2 pt-2 border-t border-slate-100">
@@ -206,6 +226,7 @@ export const StyleSettings: React.FC<StyleSettingsProps> = ({ config, setConfig 
               ['passageBorder', 'Passage Border'],
               ['passageEnText', 'Passage EN Text'],
               ['passageHiText', 'Passage HI Text'],
+              ['questionSeparatorColor', 'Q Separator Line'],
             ] as [keyof ThemeColors, string][]
           ).map(([key, label]) => (
             <label

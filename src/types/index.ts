@@ -98,6 +98,7 @@ export interface ThemeColors {
   passageBorder: string;
   passageEnText: string;
   passageHiText: string;
+  questionSeparatorColor: string;
 }
 
 export interface DocumentConfig {
@@ -109,6 +110,7 @@ export interface DocumentConfig {
   includeSolutions: boolean;
   showExamTag: boolean;
   optionSeparator: '/' | 'parens';
+  questionSeparator: 'dotted' | 'dashed' | 'solid' | 'none';
   fontSizeScale: 'compact' | 'standard' | 'large';
   showBackToIndex: boolean;
   cover: CoverConfig;

@@ -9,6 +9,7 @@ export const DEFAULT_CONFIG: DocumentConfig = {
   includeSolutions: true,
   showExamTag: true,
   optionSeparator: '/',
+  questionSeparator: 'dotted',
   fontSizeScale: 'standard',
   showBackToIndex: true,
   cover: {
@@ -69,6 +70,7 @@ export const DEFAULT_CONFIG: DocumentConfig = {
     passageBorder: '#c7d2fe',
     passageEnText: '#1e293b',
     passageHiText: '#1d4ed8',
+    questionSeparatorColor: '#94a3b8',
   },
   footerLinks: [
     {
