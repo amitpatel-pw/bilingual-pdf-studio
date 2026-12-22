@@ -614,7 +614,63 @@ export const ChapterManager: React.FC<ChapterManagerProps> = ({
                             <div className="grid grid-cols-2 gap-2">
                               {(['A', 'B', 'C', 'D'] as const).map((optKey) => (
                                 <div key={optKey} className="bg-white p-1.5 rounded border border-slate-200 space-y-1">
-                                  <div className="font-bold text-slate-600">Option ({optKey})</div>
+                                  <div className="flex items-center justify-between">
+                                    <span className="font-bold text-slate-600">Option ({optKey})</span>
+                                    <div className="flex items-center gap-1">
+                                      <label className="cursor-pointer text-[10px] font-semibold text-indigo-600 hover:underline">
+                                        {q.options[optKey].imageDataUrl ? 'Change Img' : '+ Img'}
+                                        <input
+                                          type="file"
+                                          accept="image/*"
+                                          className="hidden"
+                                          onChange={(e) => {
+                                            const f = e.target.files?.[0];
+                                            if (!f) return;
+                                            const r = new FileReader();
+                                            r.onload = () =>
+                                              updateQuestion(chap.id, q.id, (old) => ({
+                                                ...old,
+                                                options: {
+                                                  ...old.options,
+                                                  [optKey]: {
+                                                    ...old.options[optKey],
+                                                    imageDataUrl: String(r.result || ''),
+                                                  },
+                                                },
+                                              }));
+                                            r.readAsDataURL(f);
+                                          }}
+                                        />
+                                      </label>
+                                      {q.options[optKey].imageDataUrl && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateQuestion(chap.id, q.id, (old) => ({
+                                              ...old,
+                                              options: {
+                                                ...old.options,
+                                                [optKey]: {
+                                                  ...old.options[optKey],
+                                                  imageDataUrl: undefined,
+                                                },
+                                              },
+                                            }))
+                                          }
+                                          className="text-[10px] text-red-500 hover:underline"
+                                        >
+                                          ×
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                  {q.options[optKey].imageDataUrl && (
+                                    <img
+                                      src={q.options[optKey].imageDataUrl}
+                                      alt={`Opt ${optKey}`}
+                                      className="max-h-14 object-contain rounded border border-slate-200 bg-slate-50"
+                                    />
+                                  )}
                                   <input
                                     type="text"
                                     placeholder="English"

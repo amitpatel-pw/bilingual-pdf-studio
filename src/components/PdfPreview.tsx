@@ -328,6 +328,7 @@ export const PdfPreview: React.FC<PdfPreviewProps> = ({ chapters, config }) => {
                       const optEntries = (['A', 'B', 'C', 'D'] as const).map((k) => ({
                         key: k,
                         display: formatBilingualOption(q.options[k], config.optionSeparator),
+                        imageDataUrl: q.options[k].imageDataUrl,
                       }));
                       const hasLongOption = optEntries.some((o) => o.display.length > 42);
 
@@ -448,17 +449,28 @@ export const PdfPreview: React.FC<PdfPreviewProps> = ({ chapters, config }) => {
                               } ${scaleClasses.opt}`}
                             >
                               {optEntries.map((opt) => (
-                                <div key={opt.key} className="flex items-baseline gap-1">
+                                <div key={opt.key} className="flex items-start gap-1.5">
                                   <span
                                     className="font-bold shrink-0"
                                     style={{ color: colors.optionLabel }}
                                   >
                                     ({opt.key})
                                   </span>
-                                  <MathText
-                                    text={opt.display}
-                                    style={{ color: colors.optionsText }}
-                                  />
+                                  <div className="flex flex-col gap-1">
+                                    {opt.imageDataUrl && (
+                                      <img
+                                        src={opt.imageDataUrl}
+                                        alt={`Option ${opt.key}`}
+                                        className="max-h-[95px] max-w-[180px] object-contain rounded border border-slate-200 bg-white p-0.5"
+                                      />
+                                    )}
+                                    {opt.display && (
+                                      <MathText
+                                        text={opt.display}
+                                        style={{ color: colors.optionsText }}
+                                      />
+                                    )}
+                                  </div>
                                 </div>
                               ))}
                             </div>

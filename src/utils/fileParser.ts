@@ -17,7 +17,12 @@ export interface ParsedSingleLang {
     number,
     {
       text: string;
-      options: { A: string; B: string; C: string; D: string };
+      options: {
+        A: { text: string; imageDataUrl?: string };
+        B: { text: string; imageDataUrl?: string };
+        C: { text: string; imageDataUrl?: string };
+        D: { text: string; imageDataUrl?: string };
+      };
       imageDataUrl?: string;
     }
   >;
@@ -350,10 +355,10 @@ Return STRICT JSON ONLY with this exact schema (no markdown fences):
         allQuestions[num] = {
           text: qv.text || '',
           options: {
-            A: qv.options?.A || '',
-            B: qv.options?.B || '',
-            C: qv.options?.C || '',
-            D: qv.options?.D || '',
+            A: { text: qv.options?.A || '' },
+            B: { text: qv.options?.B || '' },
+            C: { text: qv.options?.C || '' },
+            D: { text: qv.options?.D || '' },
           },
         };
       }
@@ -544,8 +549,7 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
         pendingPassage = null;
       }
 
-      const { text: contentNoImg, imageDataUrl } = extractEmbeddedImage(rawContent);
-      let body = contentNoImg;
+      let body = rawContent;
 
       const inlineAns = body.match(/Correct\s*Ans\s*:\s*\(?([A-Da-d])\)?/i);
       if (inlineAns) {
@@ -554,11 +558,21 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
       }
 
       const optAMatch = body.match(/(?:\(A\)|\bA\))\s*/);
-      let qText = body;
-      const opts = { A: '', B: '', C: '', D: '' };
+      let qTextRaw = body;
+      const opts: {
+        A: { text: string; imageDataUrl?: string };
+        B: { text: string; imageDataUrl?: string };
+        C: { text: string; imageDataUrl?: string };
+        D: { text: string; imageDataUrl?: string };
+      } = {
+        A: { text: '' },
+        B: { text: '' },
+        C: { text: '' },
+        D: { text: '' },
+      };
 
       if (optAMatch && optAMatch.index !== undefined) {
-        qText = body.slice(0, optAMatch.index).trim();
+        qTextRaw = body.slice(0, optAMatch.index).trim();
         const optsStr = body.slice(optAMatch.index);
         const optMatches = [...optsStr.matchAll(/(?:\(([A-D])\)|\b([A-D])\))\s*/g)];
         for (let i = 0; i < optMatches.length; i++) {
@@ -566,9 +580,16 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
           const s = (optMatches[i].index ?? 0) + optMatches[i][0].length;
           const e =
             i + 1 < optMatches.length ? (optMatches[i + 1].index ?? optsStr.length) : optsStr.length;
-          opts[key] = optsStr.slice(s, e).replace(/\s+/g, ' ').trim();
+          const rawOpt = optsStr.slice(s, e);
+          const { text: optText, imageDataUrl: optImg } = extractEmbeddedImage(rawOpt);
+          opts[key] = {
+            text: optText.replace(/\s+/g, ' ').trim(),
+            imageDataUrl: optImg,
+          };
         }
       }
+
+      const { text: qText, imageDataUrl } = extractEmbeddedImage(qTextRaw);
 
       questions[qnum] = {
         text: qText.replace(/\n+/g, ' ').replace(/\s+/g, ' ').trim(),
@@ -619,10 +640,26 @@ export function mergeBilingualPapers(
       enText: enQ?.text || '',
       hiText: hiQ?.text || '',
       options: {
-        A: { en: enQ?.options.A || '', hi: hiQ?.options.A || '' },
-        B: { en: enQ?.options.B || '', hi: hiQ?.options.B || '' },
-        C: { en: enQ?.options.C || '', hi: hiQ?.options.C || '' },
-        D: { en: enQ?.options.D || '', hi: hiQ?.options.D || '' },
+        A: {
+          en: enQ?.options.A.text || '',
+          hi: hiQ?.options.A.text || '',
+          imageDataUrl: enQ?.options.A.imageDataUrl || hiQ?.options.A.imageDataUrl,
+        },
+        B: {
+          en: enQ?.options.B.text || '',
+          hi: hiQ?.options.B.text || '',
+          imageDataUrl: enQ?.options.B.imageDataUrl || hiQ?.options.B.imageDataUrl,
+        },
+        C: {
+          en: enQ?.options.C.text || '',
+          hi: hiQ?.options.C.text || '',
+          imageDataUrl: enQ?.options.C.imageDataUrl || hiQ?.options.C.imageDataUrl,
+        },
+        D: {
+          en: enQ?.options.D.text || '',
+          hi: hiQ?.options.D.text || '',
+          imageDataUrl: enQ?.options.D.imageDataUrl || hiQ?.options.D.imageDataUrl,
+        },
       },
       correctAns: ans,
       examTag: '',

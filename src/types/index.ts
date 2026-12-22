@@ -1,6 +1,7 @@
 export interface BilingualOption {
   en: string;
   hi: string;
+  imageDataUrl?: string;
 }
 
 export interface QuestionItem {
