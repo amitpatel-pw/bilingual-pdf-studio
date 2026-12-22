@@ -116,6 +116,10 @@ const MATH_SYMBOL_MAP: Record<string, string> = {
   '∵': '\\because ',
   '−': '-',
   '–': '-',
+  '%': '\\%',
+  '&': '\\&',
+  '#': '\\#',
+  '$': '\\$',
 };
 
 function mapMathChars(s: string): string {
@@ -832,7 +836,7 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
 
   // 1. Detect Solution section (explicit heading OR first "1. Text Solution:" / "Q1 Text Solution:")
   const solHeading = text.match(
-    /(?:Hints\s*&\s*S\s*olutions|Hints\s+and\s+Solutions|Detailed\s+Solutions|Solutions\s*:)/i
+    /(?:Hints\s*&\s*S\s*olutions|Hints\s+and\s+Solutions|Detailed\s+Solutions|Solutions\s*:|संकेत\s*(?:और|एवं|&)\s*हल|विस्तृत\s*हल|उत्तर\s*(?:एवं|और)\s*व्याख्या)/i
   );
   const solFirstItem = text.match(
     /(?:^|\n)\s*(?:Q\.?\s*)?1\s*[\.:\)]?\s*(?:Text\s*)?Solution\s*:/i
@@ -852,7 +856,9 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
   const solPart = solIdx >= 0 ? text.slice(solIdx + solSkip) : '';
 
   // 2. Detect Answer Key section (explicit heading OR 3+ consecutive "1. (C)" / "Q1 (C)" lines)
-  const ansHeading = beforeSol.match(/(?:Ans\s*w\s*er\s*K\s*e\s*y|Answer\s+Key)/i);
+  const ansHeading = beforeSol.match(
+    /(?:Ans\s*w\s*er\s*K\s*e\s*y|Answer\s+Key|उत्तर\s*कुंजिका|उत्तर\s*कुंजी|उत्तर\s*माला)/i
+  );
   const ansBlock = beforeSol.match(
     /(?:^|\n)((?:\s*(?:Q\.?\s*)?\d+\s*[\.:\-\)]?\s*\([A-Da-d]\)\s*(?:\n|$)){3,})/
   );
@@ -891,7 +897,7 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
 
   // 5. Tokenize qPart into Passage/Direction blocks AND Question blocks
   const tokenRegex =
-    /(?:^|\n)\s*(?:((?:Directions?|निर्देश)\s*(?:for\s*)?(?:\(\s*(?:Q\.?\s*|प्र\.?\s*)?\d+(?:\s*[-–—toसे]+\s*(?:Q\.?\s*|प्र\.?\s*)?\d+)?\s*\)|(?:Q\.?\s*)?\d+\s*[-–—toसे]+\s*(?:Q\.?\s*)?\d+)\s*[:.\-]?|(?:Directions?|निर्देश|Comprehension|Passage|Cloze\s*Test|गद्यांश|अनुच्छेद|Data\s+Interpretation)\s*(?:\([^)\n]*\)|\d+)?\s*[:.\-]?|(?:Read\s+the\s+(?:following\s+)?passage|Study\s+the\s+(?:following\s+)?(?:passage|graph|table|chart|information|data)|Complete\s+the\s+following\s+passage|In\s+the\s+(?:following\s+)?passage|निम्नलिखित\s+(?:गद्यांश|अनुच्छेद|जानकारी|तालिका|ग्राफ)|दिए\s+गए\s+(?:गद्यांश|अनुच्छेद|जानकारी|तालिका|ग्राफ)|नीचे\s+दिए\s+गए\s+(?:गद्यांश|अनुच्छेद|जानकारी))[^\n]*)|(?:Q\.?\s*(\d+)(?=\s|[.:)]|[A-Za-z\u0900-\u097FΔ])|(\d+)[.)](?=\s+|[A-Za-z\u0900-\u097FΔ])))/gi;
+    /(?:^|\n)\s*(?:((?:Directions?|निर्देश)\s*(?:for\s*)?(?:\(\s*(?:Q\.?\s*|प्र\.?\s*)?\d+(?:\s*[-–—toसे]+\s*(?:Q\.?\s*|प्र\.?\s*)?\d+)?\s*\)|(?:Q\.?\s*)?\d+\s*[-–—toसे]+\s*(?:Q\.?\s*)?\d+)\s*[:.\-]?|(?:Directions?|निर्देश|Comprehension|Passage|Cloze\s*Test|गद्यांश|अनुच्छेद|Data\s+Interpretation)\s*(?:\([^)\n]*\)|\d+)?\s*[:.\-]?|(?:Read\s+the\s+(?:following\s+)?passage|Study\s+the\s+(?:following\s+)?(?:passage|graph|table|chart|information|data)|Complete\s+the\s+following\s+passage|In\s+the\s+(?:following\s+)?passage|निम्नलिखित\s+(?:गद्यांश|अनुच्छेद|जानकारी|तालिका|ग्राफ)|दिए\s+गए\s+(?:गद्यांश|अनुच्छेद|जानकारी|तालिका|ग्राफ)|नीचे\s+दिए\s+गए\s+(?:गद्यांश|अनुच्छेद|जानकारी))[^:\n.]{0,120}[:.]?)|(?:Q\.?\s*(\d+)(?=\s|[.:)]|[A-Za-z\u0900-\u097FΔ])|(\d+)[.)](?=\s+|[A-Za-z\u0900-\u097FΔ])))/gi;
 
   const rawMatches = [...qPart.matchAll(tokenRegex)];
 
@@ -970,10 +976,11 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
 
       while (bodyStart < lines.length && bodyStart < 2) {
         const ln = lines[bodyStart];
-        if (
-          /^(?:Read|Study|Complete|Answer|Comprehension|निम्नलिखित|दिए\s*गए|नीचे)/i.test(ln) ||
+        // Never treat a long passage paragraph (> 120 chars) as part of the header title
+        if (ln.length <= 120 && (
+          /^(?:Read|Study|Complete|Answer|Comprehension|for\s+Questions?|निम्नलिखित|दिए\s*गए|नीचे)/i.test(ln) ||
           ln.endsWith('questions.')
-        ) {
+        )) {
           titleParts.push(ln);
           bodyStart++;
           if (ln.endsWith('questions.') || ln.endsWith(':')) break;

@@ -43,6 +43,16 @@ function renderInlineSupSub(str: string, keyPrefix: string): React.ReactNode[] {
  * Renders mixed plain text (English/Hindi), Word <sup>/<sub>, and inline/display LaTeX ($...$ or $$...$$)
  * safely using KaTeX.
  */
+
+function sanitizeLatex(expr: string): string {
+  // Escape unescaped % (LaTeX comment) and & (alignment tab outside environments)
+  let out = expr.replace(/(^|[^\\])%/g, '$1\\%');
+  if (!/\\begin\{/.test(out)) {
+    out = out.replace(/(^|[^\\])&/g, '$1\\&');
+  }
+  return out;
+}
+
 export const MathText: React.FC<MathTextProps> = ({ text, className, style }) => {
   if (!text) return null;
 
@@ -54,7 +64,7 @@ export const MathText: React.FC<MathTextProps> = ({ text, className, style }) =>
         if (part.startsWith('$$') && part.endsWith('$$') && part.length > 4) {
           const expr = part.slice(2, -2);
           try {
-            const html = katex.renderToString(expr, { displayMode: true, throwOnError: false });
+            const html = katex.renderToString(sanitizeLatex(expr), { displayMode: true, throwOnError: false, errorColor: 'inherit' });
             return <span key={idx} dangerouslySetInnerHTML={{ __html: html }} />;
           } catch {
             return <span key={idx}>{part}</span>;
@@ -63,7 +73,7 @@ export const MathText: React.FC<MathTextProps> = ({ text, className, style }) =>
         if (part.startsWith('$') && part.endsWith('$') && part.length > 2) {
           const expr = part.slice(1, -1);
           try {
-            const html = katex.renderToString(expr, { displayMode: false, throwOnError: false });
+            const html = katex.renderToString(sanitizeLatex(expr), { displayMode: false, throwOnError: false, errorColor: 'inherit' });
             return <span key={idx} dangerouslySetInnerHTML={{ __html: html }} />;
           } catch {
             return <span key={idx}>{part}</span>;
