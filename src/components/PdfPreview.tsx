@@ -559,13 +559,50 @@ export const PdfPreview: React.FC<PdfPreviewProps> = ({ chapters, config }) => {
                             </div>
                           )}
 
-                          {/* All Question Images (1, 2, or more — Figure X, Answer Figures, DI Graphs, etc.) */}
-                          {(q.questionImages?.length
-                            ? q.questionImages
-                            : q.questionImageDataUrl
-                            ? [q.questionImageDataUrl]
-                            : []
-                          ).length > 0 && (
+                          {/* Ordered Labeled Figure Blocks (e.g., Figure(X) / आकृति (X) -> Img 1, Alternative figures / विकल्प आकृतियाँ -> Img 2) */}
+                          {q.mediaBlocks && q.mediaBlocks.length > 0 ? (
+                            <div className="my-2 pl-4 space-y-2.5">
+                              {q.mediaBlocks.map((blk, bIdx) => (
+                                <div key={bIdx} className="space-y-1">
+                                  {(blk.labelEn || blk.labelHi) && (
+                                    <div className={`${scaleClasses.q} font-semibold`}>
+                                      {blk.labelEn && (
+                                        <MathText
+                                          text={blk.labelEn}
+                                          className="whitespace-pre-line"
+                                          style={{ color: colors.englishQuestion }}
+                                        />
+                                      )}
+                                      {blk.labelEn && blk.labelHi && (
+                                        <span className="text-slate-400 mx-1.5">/</span>
+                                      )}
+                                      {blk.labelHi && (
+                                        <MathText
+                                          text={blk.labelHi}
+                                          className="font-devanagari whitespace-pre-line"
+                                          style={{ color: colors.hindiQuestion }}
+                                        />
+                                      )}
+                                    </div>
+                                  )}
+                                  {blk.imageDataUrl && (
+                                    <div>
+                                      <img
+                                        src={blk.imageDataUrl}
+                                        alt={`Figure ${bIdx + 1}`}
+                                        className="max-h-[220px] max-w-full object-contain rounded border border-slate-200 bg-white p-0.5"
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          ) : (q.questionImages?.length
+                              ? q.questionImages
+                              : q.questionImageDataUrl
+                              ? [q.questionImageDataUrl]
+                              : []
+                            ).length > 0 && (
                             <div className="my-2 pl-4 flex flex-wrap items-center gap-3">
                               {(q.questionImages?.length
                                 ? q.questionImages

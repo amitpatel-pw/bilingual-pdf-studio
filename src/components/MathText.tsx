@@ -15,14 +15,22 @@ function renderInlineSupSub(str: string, keyPrefix: string): React.ReactNode[] {
   return tokens.map((tok, i) => {
     if (/^<sup>/i.test(tok) && /<\/sup>$/i.test(tok)) {
       return (
-        <sup key={`${keyPrefix}-sup-${i}`} className="text-[0.72em] leading-none align-super">
+        <sup
+          key={`${keyPrefix}-sup-${i}`}
+          className="text-[0.72em] leading-none relative align-baseline"
+          style={{ top: '-0.35em' }}
+        >
           {tok.slice(5, -6)}
         </sup>
       );
     }
     if (/^<sub>/i.test(tok) && /<\/sub>$/i.test(tok)) {
       return (
-        <sub key={`${keyPrefix}-sub-${i}`} className="text-[0.72em] leading-none align-sub">
+        <sub
+          key={`${keyPrefix}-sub-${i}`}
+          className="text-[0.72em] leading-none relative align-baseline"
+          style={{ bottom: '-0.2em' }}
+        >
           {tok.slice(5, -6)}
         </sub>
       );

@@ -4,6 +4,12 @@ export interface BilingualOption {
   imageDataUrl?: string;
 }
 
+export interface QuestionMediaBlock {
+  labelEn?: string;
+  labelHi?: string;
+  imageDataUrl?: string;
+}
+
 export interface QuestionItem {
   id: string;
   number: number;
@@ -16,6 +22,8 @@ export interface QuestionItem {
   // Optional diagram/graph images (1, 2, or more) for this specific question
   questionImageDataUrl?: string;
   questionImages?: string[];
+  // Ordered labeled figure blocks (e.g., Figure(X) -> Img1, Alternative figures -> Img2)
+  mediaBlocks?: QuestionMediaBlock[];
   // Optional structured tables (Match the Following, DI tables, etc.)
   enTables?: string[][][];
   hiTables?: string[][][];

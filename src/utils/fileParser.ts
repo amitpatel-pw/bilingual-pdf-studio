@@ -1,7 +1,7 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import mammoth from 'mammoth';
 import JSZip from 'jszip';
-import { QuestionItem } from '../types';
+import { QuestionItem, QuestionMediaBlock } from '../types';
 
 // Dynamic worker URL matching installed pdfjs-dist version (prevents API/Worker mismatch)
 pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
@@ -28,6 +28,7 @@ export interface ParsedSingleLang {
       };
       imageDataUrl?: string;
       images?: string[];
+      mediaSegments?: { label: string; imageDataUrl?: string }[];
       tables?: string[][][];
     }
   >;
@@ -703,6 +704,109 @@ function extractEmbeddedMedia(block: string): {
 }
 
 /**
+ * Splits a question body containing 1 or more [[IMG:...]] markers into:
+ * - mainText: the question prompt before the first figure label
+ * - segments: ordered list of { label, imageDataUrl } so "Figure(X):" stays above Img1
+ *   and "Alternative figures:" stays above Img2.
+ */
+function splitQuestionMediaInOrder(rawBlock: string): {
+  mainText: string;
+  segments: { label: string; imageDataUrl?: string }[];
+  images: string[];
+  tables: string[][][];
+} {
+  // First extract tables cleanly
+  const tables: string[][][] = [];
+  const tblRegex = /\[\[TBL:([^\]]+)\]\]/g;
+  let tm: RegExpExecArray | null;
+  while ((tm = tblRegex.exec(rawBlock)) !== null) {
+    try {
+      const parsed = JSON.parse(decodeURIComponent(tm[1]));
+      if (Array.isArray(parsed) && parsed.length > 0) tables.push(parsed);
+    } catch {
+      // ignore
+    }
+  }
+  const noTables = rawBlock.replace(/\[\[TBL:[^\]]+\]\]/g, '').trim();
+
+  const imgRegex = /\[\[IMG:(data:image\/[^\]]+)\]\]/g;
+  const imgMatches = [...noTables.matchAll(imgRegex)];
+
+  if (imgMatches.length === 0) {
+    const clean = noTables
+      .split(/\n+/)
+      .map((l) => l.replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+      .join('\n');
+    return { mainText: clean, segments: [], images: [], tables };
+  }
+
+  const images: string[] = [];
+  const textParts: string[] = [];
+  let cursor = 0;
+
+  for (const m of imgMatches) {
+    const start = m.index ?? 0;
+    textParts.push(noTables.slice(cursor, start).trim());
+    images.push(m[1]);
+    cursor = start + m[0].length;
+  }
+  textParts.push(noTables.slice(cursor).trim());
+
+  // Separate main question text from the short label immediately preceding Image 1 (e.g., "Figure(X):" / "आकृति (X):")
+  const firstLines = textParts[0]
+    .split(/\n+/)
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+
+  let mainText = '';
+  let firstLabel = '';
+
+  if (firstLines.length >= 2) {
+    const lastLine = firstLines[firstLines.length - 1];
+    const looksLikeFigLabel =
+      lastLine.length <= 55 &&
+      /(?:fig|figure|question|problem|pattern|आकृति|प्रश्न|चित्र|उत्तर|विकल्प|:)$/i.test(
+        lastLine.replace(/\s*\(?X\)?\s*:?$/i, 'fig')
+      );
+    if (looksLikeFigLabel || lastLine.endsWith(':')) {
+      firstLabel = lastLine;
+      mainText = firstLines.slice(0, -1).join('\n');
+    } else {
+      mainText = firstLines.join('\n');
+    }
+  } else {
+    mainText = firstLines.join('\n');
+  }
+
+  const segments: { label: string; imageDataUrl?: string }[] = [];
+  for (let i = 0; i < images.length; i++) {
+    const lbl =
+      i === 0
+        ? firstLabel
+        : textParts[i]
+            .split(/\n+/)
+            .map((l) => l.replace(/\s+/g, ' ').trim())
+            .filter(Boolean)
+            .join('\n');
+    segments.push({ label: lbl, imageDataUrl: images[i] });
+  }
+
+  // If there is trailing text after the last image, keep it as a final text-only segment
+  const trailing = textParts[images.length]
+    .split(/\n+/)
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n');
+  if (trailing) {
+    segments.push({ label: trailing });
+  }
+
+  return { mainText, segments, images, tables };
+}
+
+
+/**
  * Parse raw extracted text (PDF or DOCX) into Passages, Questions, Answer Key, and Solutions.
  * Supports:
  *  - Comprehension / Cloze Test / Reasoning Puzzle / Seating Arrangement / DI Passages:
@@ -917,14 +1021,12 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
         }
       }
 
-      const { text: qText, imageDataUrl, images: qImages, tables: qTables } = extractEmbeddedMedia(qTextRaw);
-
-      // Preserve line breaks between paragraphs / pointers / statements
-      const formattedQText = qText
-        .split(/\n+/)
-        .map((line) => line.replace(/\s+/g, ' ').trim())
-        .filter(Boolean)
-        .join('\n');
+      const {
+        mainText: formattedQText,
+        segments: mediaSegments,
+        images: qImages,
+        tables: qTables,
+      } = splitQuestionMediaInOrder(qTextRaw);
 
       if (!(qnum in questions)) {
         questionOrder.push(qnum);
@@ -932,8 +1034,9 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
       questions[qnum] = {
         text: formattedQText,
         options: opts,
-        imageDataUrl,
+        imageDataUrl: qImages[0],
         images: qImages.length ? qImages : undefined,
+        mediaSegments: mediaSegments.length ? mediaSegments : undefined,
         tables: qTables.length ? qTables : undefined,
       };
     }
@@ -995,6 +1098,21 @@ export function mergeBilingualPapers(
       passageImages: enP?.images?.length ? enP.images : hiP?.images?.length ? hiP.images : undefined,
       questionImageDataUrl: enQ?.imageDataUrl || hiQ?.imageDataUrl || undefined,
       questionImages: enQ?.images?.length ? enQ.images : hiQ?.images?.length ? hiQ.images : undefined,
+      mediaBlocks: (() => {
+        const enSegs = enQ?.mediaSegments || [];
+        const hiSegs = hiQ?.mediaSegments || [];
+        const len = Math.max(enSegs.length, hiSegs.length);
+        if (len === 0) return undefined;
+        const blocks: QuestionMediaBlock[] = [];
+        for (let i = 0; i < len; i++) {
+          blocks.push({
+            labelEn: enSegs[i]?.label || undefined,
+            labelHi: hiSegs[i]?.label || undefined,
+            imageDataUrl: enSegs[i]?.imageDataUrl || hiSegs[i]?.imageDataUrl || undefined,
+          });
+        }
+        return blocks;
+      })(),
       enTables: enQ?.tables?.length ? enQ.tables : undefined,
       hiTables: hiQ?.tables?.length ? hiQ.tables : undefined,
       enText: enQ?.text || '',
