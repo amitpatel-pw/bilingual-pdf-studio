@@ -891,7 +891,7 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
 
   // 5. Tokenize qPart into Passage/Direction blocks AND Question blocks
   const tokenRegex =
-    /(?:^|\n)\s*(?:((?:Directions?|निर्देश)\s*(?:for\s*)?(?:\(\s*(?:Q\.?\s*|प्र\.?\s*)?\d+(?:\s*[-–—toसे]+\s*(?:Q\.?\s*|प्र\.?\s*)?\d+)?\s*\)|(?:Q\.?\s*)?\d+\s*[-–—toसे]+\s*(?:Q\.?\s*)?\d+)\s*[:.\-]?|(?:Directions?|निर्देश|Passage|गद्यांश|Data\s+Interpretation)\s*[:\-])|(?:Q\.?\s*(\d+)(?=\s|[.:)]|[A-Za-z\u0900-\u097FΔ])|(\d+)[.)](?=\s+|[A-Za-z\u0900-\u097FΔ])))/gi;
+    /(?:^|\n)\s*(?:((?:Directions?|निर्देश)\s*(?:for\s*)?(?:\(\s*(?:Q\.?\s*|प्र\.?\s*)?\d+(?:\s*[-–—toसे]+\s*(?:Q\.?\s*|प्र\.?\s*)?\d+)?\s*\)|(?:Q\.?\s*)?\d+\s*[-–—toसे]+\s*(?:Q\.?\s*)?\d+)\s*[:.\-]?|(?:Directions?|निर्देश|Comprehension|Passage|Cloze\s*Test|गद्यांश|अनुच्छेद|Data\s+Interpretation)\s*(?:\([^)\n]*\)|\d+)?\s*[:.\-]?|(?:Read\s+the\s+(?:following\s+)?passage|Study\s+the\s+(?:following\s+)?(?:passage|graph|table|chart|information|data)|Complete\s+the\s+following\s+passage|In\s+the\s+(?:following\s+)?passage|निम्नलिखित\s+(?:गद्यांश|अनुच्छेद|जानकारी|तालिका|ग्राफ)|दिए\s+गए\s+(?:गद्यांश|अनुच्छेद|जानकारी|तालिका|ग्राफ)|नीचे\s+दिए\s+गए\s+(?:गद्यांश|अनुच्छेद|जानकारी))[^\n]*)|(?:Q\.?\s*(\d+)(?=\s|[.:)]|[A-Za-z\u0900-\u097FΔ])|(\d+)[.)](?=\s+|[A-Za-z\u0900-\u097FΔ])))/gi;
 
   const rawMatches = [...qPart.matchAll(tokenRegex)];
 
@@ -936,6 +936,24 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
   const passages: Record<number, ParsedPassage> = {};
   let pendingPassage: ParsedPassage | null = null;
 
+  // If there is a substantial leading passage/paragraph BEFORE the first question (even with NO heading),
+  // capture it as the passage for the first question!
+  if (matches.length > 0 && !matches[0][1]) {
+    const leadingRaw = qPart.slice(0, matches[0].index ?? 0).trim();
+    if (leadingRaw) {
+      const { text: leadText, imageDataUrl: leadImg, images: leadImgs } = extractEmbeddedMedia(leadingRaw);
+      const leadLines = leadText.split('\n').map((l) => l.trim()).filter(Boolean);
+      if (leadText.length > 80 || leadImgs.length > 0 || leadLines.length >= 2) {
+        pendingPassage = {
+          title: 'Passage / Directions',
+          text: leadLines.join('\n'),
+          imageDataUrl: leadImg,
+          images: leadImgs.length ? leadImgs : undefined,
+        };
+      }
+    }
+  }
+
   for (let idx = 0; idx < matches.length; idx++) {
     const m = matches[idx];
     const start = (m.index ?? 0) + m[0].length;
@@ -943,15 +961,15 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
     const rawContent = qPart.slice(start, end).trim();
 
     if (m[1]) {
-      // Direction / Passage / Puzzle / DI block
+      // Direction / Passage / Comprehension / Puzzle / DI block
       const dirHeader = m[1].trim();
       const { text: cleanPassageBlock, imageDataUrl, images: passageImages } = extractEmbeddedMedia(rawContent);
-      const lines = cleanPassageBlock.split('\n');
+      const lines = cleanPassageBlock.split('\n').map((l) => l.trim()).filter(Boolean);
       const titleParts = [dirHeader];
       let bodyStart = 0;
 
       while (bodyStart < lines.length && bodyStart < 2) {
-        const ln = lines[bodyStart].trim();
+        const ln = lines[bodyStart];
         if (
           /^(?:Read|Study|Complete|Answer|Comprehension|निम्नलिखित|दिए\s*गए|नीचे)/i.test(ln) ||
           ln.endsWith('questions.')
@@ -964,12 +982,30 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
         }
       }
 
-      pendingPassage = {
-        title: titleParts.join(' ').replace(/\s+/g, ' ').trim(),
-        text: lines.slice(bodyStart).join('\n').trim(),
-        imageDataUrl,
-        images: passageImages.length ? passageImages : undefined,
-      };
+      const newTitle = titleParts.join(' ').replace(/\s+/g, ' ').trim();
+      const newBody = lines.slice(bodyStart).join('\n').trim();
+
+      if (pendingPassage) {
+        // Merge consecutive passage headers/paragraphs (e.g. "Directions (1-5)" followed by "Comprehension (Q. 88-92)")
+        const mergedTitle = pendingPassage.title
+          ? `${pendingPassage.title} — ${newTitle}`
+          : newTitle;
+        const mergedText = [pendingPassage.text, newBody].filter(Boolean).join('\n');
+        const mergedImages = [...(pendingPassage.images || []), ...passageImages];
+        pendingPassage = {
+          title: mergedTitle,
+          text: mergedText,
+          imageDataUrl: mergedImages[0] || pendingPassage.imageDataUrl || imageDataUrl,
+          images: mergedImages.length ? mergedImages : undefined,
+        };
+      } else {
+        pendingPassage = {
+          title: newTitle,
+          text: newBody,
+          imageDataUrl,
+          images: passageImages.length ? passageImages : undefined,
+        };
+      }
     } else {
       const qnum = Number(m[2] || m[3]);
       if (pendingPassage) {
