@@ -102,6 +102,23 @@ export async function extractTextFromDocx(buffer: ArrayBuffer): Promise<string> 
         return `\n${rows.join('\n')}\n`;
       }
 
+      if (tag === 'ol') {
+        let olOut = '';
+        let liIdx = 1;
+        el.childNodes.forEach((child) => {
+          if (child.nodeType === Node.ELEMENT_NODE && (child as HTMLElement).tagName.toLowerCase() === 'li') {
+            const liText = walk(child).trim();
+            if (liText) {
+              // Only prepend number if text doesn't already start with a question number or option
+              const alreadyNumbered = /^(?:Q\.?\s*\d+|\d+[.)]|\([A-D]\))/i.test(liText);
+              olOut += (alreadyNumbered ? liText : `${liIdx}. ${liText}`) + '\n';
+              liIdx++;
+            }
+          }
+        });
+        return olOut;
+      }
+
       let inner = '';
       el.childNodes.forEach((child) => {
         inner += walk(child);
@@ -479,16 +496,8 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
   }
 
   // 5. Tokenize qPart into Passage/Direction blocks AND Question blocks
-  const tokenRegex = new RegExp(
-    '(?:^|\n)\s*(?:' +
-      // Group 1: Direction / Passage / Puzzle / DI Header
-      '((?:Directions?|निर्देश)\s*(?:for\s*)?(?:\(\s*(?:Q\.?\s*|प्र\.?\s*)?\d+(?:\s*[-–—toसे]+\s*(?:Q\.?\s*|प्र\.?\s*)?\d+)?\s*\)|(?:Q\.?\s*)?\d+\s*[-–—toसे]+\s*(?:Q\.?\s*)?\d+)\s*[:\.\-]?|(?:Directions?|निर्देश|Passage|गद्यांश|Data\s+Interpretation)\s*[:\-])' +
-      '|' +
-      // Group 2/3: Question start: Q1 ..., Q9Why..., 1. ...
-      '(?:Q\.?\s*(\d+)(?=\s|[\.:\)]|[A-Za-z\u0900-\u097FΔ])|(\d+)[\.\)](?=\s+|[A-Za-z\u0900-\u097FΔ]))' +
-      ')',
-    'gi'
-  );
+  const tokenRegex =
+    /(?:^|\n)\s*(?:((?:Directions?|निर्देश)\s*(?:for\s*)?(?:\(\s*(?:Q\.?\s*|प्र\.?\s*)?\d+(?:\s*[-–—toसे]+\s*(?:Q\.?\s*|प्र\.?\s*)?\d+)?\s*\)|(?:Q\.?\s*)?\d+\s*[-–—toसे]+\s*(?:Q\.?\s*)?\d+)\s*[:.\-]?|(?:Directions?|निर्देश|Passage|गद्यांश|Data\s+Interpretation)\s*[:\-])|(?:Q\.?\s*(\d+)(?=\s|[.:)]|[A-Za-z\u0900-\u097FΔ])|(\d+)[.)](?=\s+|[A-Za-z\u0900-\u097FΔ])))/gi;
 
   const matches = [...qPart.matchAll(tokenRegex)];
   const questions: ParsedSingleLang['questions'] = {};
