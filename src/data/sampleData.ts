@@ -15,7 +15,7 @@ export const DEFAULT_CONFIG: DocumentConfig = {
   cover: {
     mode: 'designed',
     customImageDataUrl: '',
-    brandName: 'SelectionWay',
+    brandName: 'SSC Wallah',
     brandTagline: 'New Way of Learning',
     examTitle: 'SSC CGL Tier-01 2026',
     bookTitle: 'MATHS Topic Wise Question Bank',
@@ -36,7 +36,7 @@ export const DEFAULT_CONFIG: DocumentConfig = {
   watermark: {
     enabled: true,
     type: 'text',
-    text: 'SelectionWay',
+    text: 'SSC Wallah',
     imageDataUrl: '',
     opacity: 0.08,
     color: '#1e3a8a',

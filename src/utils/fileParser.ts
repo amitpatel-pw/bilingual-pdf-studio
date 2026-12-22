@@ -1,5 +1,6 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import mammoth from 'mammoth';
+import JSZip from 'jszip';
 import { QuestionItem } from '../types';
 
 // Dynamic worker URL matching installed pdfjs-dist version (prevents API/Worker mismatch)
@@ -65,82 +66,301 @@ export async function fetchRemoteFileAsArrayBuffer(
 }
 
 /**
- * Extract text + embedded images (DI graphs, charts, diagrams) + tables from DOCX using mammoth
+ * Convert Word Office Math (OMML <m:oMath>) XML nodes into KaTeX-ready LaTeX
+ */
+const MATH_SYMBOL_MAP: Record<string, string> = {
+  '△': '\\triangle ',
+  'Δ': '\\Delta ',
+  '≅': '\\cong ',
+  '≈': '\\approx ',
+  '≠': '\\neq ',
+  '≤': '\\le ',
+  '≥': '\\ge ',
+  '∠': '\\angle ',
+  '°': '^\\circ',
+  '×': '\\times ',
+  '÷': '\\div ',
+  '±': '\\pm ',
+  '∓': '\\mp ',
+  '∞': '\\infty ',
+  'π': '\\pi ',
+  'θ': '\\theta ',
+  'α': '\\alpha ',
+  'β': '\\beta ',
+  'γ': '\\gamma ',
+  'δ': '\\delta ',
+  'λ': '\\lambda ',
+  'μ': '\\mu ',
+  'σ': '\\sigma ',
+  'ω': '\\omega ',
+  '√': '\\sqrt',
+  '∑': '\\sum ',
+  '∫': '\\int ',
+  '→': '\\rightarrow ',
+  '⇒': '\\Rightarrow ',
+  '⇔': '\\Leftrightarrow ',
+  '∈': '\\in ',
+  '∉': '\\notin ',
+  '⊂': '\\subset ',
+  '⊆': '\\subseteq ',
+  '∪': '\\cup ',
+  '∩': '\\cap ',
+  '⊥': '\\perp ',
+  '∥': '\\parallel ',
+  '∴': '\\therefore ',
+  '∵': '\\because ',
+  '−': '-',
+  '–': '-',
+};
+
+function mapMathChars(s: string): string {
+  let out = '';
+  for (const ch of s) {
+    out += MATH_SYMBOL_MAP[ch] ?? ch;
+  }
+  return out;
+}
+
+function getDirectChildByLocalName(el: Element, localName: string): Element | null {
+  for (let i = 0; i < el.childNodes.length; i++) {
+    const n = el.childNodes[i];
+    if (n.nodeType === Node.ELEMENT_NODE && (n as Element).localName === localName) {
+      return n as Element;
+    }
+  }
+  return null;
+}
+
+function ommlNodeToLatex(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return mapMathChars(node.textContent || '');
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return '';
+
+  const el = node as Element;
+  const name = el.localName;
+
+  if (name === 't') {
+    return mapMathChars(el.textContent || '');
+  }
+
+  // Fraction: <m:f><m:num>...</m:num><m:den>...</m:den></m:f>
+  if (name === 'f') {
+    const num = getDirectChildByLocalName(el, 'num');
+    const den = getDirectChildByLocalName(el, 'den');
+    const numTex = num ? ommlChildrenToLatex(num) : '';
+    const denTex = den ? ommlChildrenToLatex(den) : '';
+    return `\\frac{${numTex}}{${denTex}}`;
+  }
+
+  // Radical / Square root: <m:rad><m:deg>...</m:deg><m:e>...</m:e></m:rad>
+  if (name === 'rad') {
+    const deg = getDirectChildByLocalName(el, 'deg');
+    const base = getDirectChildByLocalName(el, 'e');
+    const degTex = deg ? ommlChildrenToLatex(deg).trim() : '';
+    const baseTex = base ? ommlChildrenToLatex(base) : '';
+    return degTex ? `\\sqrt[${degTex}]{${baseTex}}` : `\\sqrt{${baseTex}}`;
+  }
+
+  // Superscript: <m:sSup><m:e>...</m:e><m:sup>...</m:sup></m:sSup>
+  if (name === 'sSup') {
+    const base = getDirectChildByLocalName(el, 'e');
+    const sup = getDirectChildByLocalName(el, 'sup');
+    return `{${base ? ommlChildrenToLatex(base) : ''}}^{${sup ? ommlChildrenToLatex(sup) : ''}}`;
+  }
+
+  // Subscript: <m:sSub><m:e>...</m:e><m:sub>...</m:sub></m:sSub>
+  if (name === 'sSub') {
+    const base = getDirectChildByLocalName(el, 'e');
+    const sub = getDirectChildByLocalName(el, 'sub');
+    return `{${base ? ommlChildrenToLatex(base) : ''}}_{${sub ? ommlChildrenToLatex(sub) : ''}}`;
+  }
+
+  // Sub + Sup: <m:sSubSup>
+  if (name === 'sSubSup') {
+    const base = getDirectChildByLocalName(el, 'e');
+    const sub = getDirectChildByLocalName(el, 'sub');
+    const sup = getDirectChildByLocalName(el, 'sup');
+    return `{${base ? ommlChildrenToLatex(base) : ''}}_{${sub ? ommlChildrenToLatex(sub) : ''}}^{${sup ? ommlChildrenToLatex(sup) : ''}}`;
+  }
+
+  // Delimiters (parentheses, brackets): <m:d>
+  if (name === 'd') {
+    const dPr = getDirectChildByLocalName(el, 'dPr');
+    const begChr = dPr ? getDirectChildByLocalName(dPr, 'begChr')?.getAttribute('m:val') || getDirectChildByLocalName(dPr, 'begChr')?.getAttribute('val') || '(' : '(';
+    const endChr = dPr ? getDirectChildByLocalName(dPr, 'endChr')?.getAttribute('m:val') || getDirectChildByLocalName(dPr, 'endChr')?.getAttribute('val') || ')' : ')';
+    const eParts: string[] = [];
+    for (let i = 0; i < el.childNodes.length; i++) {
+      const c = el.childNodes[i];
+      if (c.nodeType === Node.ELEMENT_NODE && (c as Element).localName === 'e') {
+        eParts.push(ommlChildrenToLatex(c as Element));
+      }
+    }
+    return `${begChr}${eParts.join(', ')}${endChr}`;
+  }
+
+  // N-ary operator (sum, integral): <m:nary>
+  if (name === 'nary') {
+    const naryPr = getDirectChildByLocalName(el, 'naryPr');
+    const chr = naryPr ? getDirectChildByLocalName(naryPr, 'chr')?.getAttribute('m:val') || getDirectChildByLocalName(naryPr, 'chr')?.getAttribute('val') || '∑' : '∑';
+    const sub = getDirectChildByLocalName(el, 'sub');
+    const sup = getDirectChildByLocalName(el, 'sup');
+    const base = getDirectChildByLocalName(el, 'e');
+    const subTex = sub ? `_{${ommlChildrenToLatex(sub)}}` : '';
+    const supTex = sup ? `^{${ommlChildrenToLatex(sup)}}` : '';
+    return `${mapMathChars(chr)}${subTex}${supTex}${base ? ommlChildrenToLatex(base) : ''}`;
+  }
+
+  // Bar / Overline (recurring decimals like 0.4\overline{7}): <m:bar>
+  if (name === 'bar') {
+    const base = getDirectChildByLocalName(el, 'e');
+    return `\\overline{${base ? ommlChildrenToLatex(base) : ''}}`;
+  }
+
+  // Skip property-only nodes so their metadata doesn't leak as text
+  if (name.endsWith('Pr')) {
+    return '';
+  }
+
+  return ommlChildrenToLatex(el);
+}
+
+function ommlChildrenToLatex(el: Element): string {
+  let out = '';
+  for (let i = 0; i < el.childNodes.length; i++) {
+    out += ommlNodeToLatex(el.childNodes[i]);
+  }
+  return out;
+}
+
+/**
+ * Extract text + Word Equations (OMML <m:oMath> -> LaTeX) + MathType/DI images + tables from DOCX
  */
 export async function extractTextFromDocx(buffer: ArrayBuffer): Promise<string> {
   try {
-    const htmlRes = await mammoth.convertToHtml({ arrayBuffer: buffer });
-    const html = htmlRes.value || '';
-    if (!html.trim()) {
+    const zip = await JSZip.loadAsync(buffer);
+    const docXmlFile = zip.file('word/document.xml');
+    if (!docXmlFile) {
       const raw = await mammoth.extractRawText({ arrayBuffer: buffer });
       return raw.value || '';
     }
 
-    // Parse HTML in browser DOM to preserve text, tables, and embedded base64 images
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-    const lines: string[] = [];
-
-    const walk = (node: Node) => {
-      if (node.nodeType === Node.TEXT_NODE) {
-        return node.textContent || '';
+    // 1. Load image relationships (word/_rels/document.xml.rels) for DI graphs, option images & MathType previews
+    const relMap: Record<string, string> = {};
+    const relsFile = zip.file('word/_rels/document.xml.rels');
+    if (relsFile) {
+      const relsXml = await relsFile.async('text');
+      const relsDoc = new DOMParser().parseFromString(relsXml, 'application/xml');
+      const relNodes = relsDoc.getElementsByTagName('Relationship');
+      for (let i = 0; i < relNodes.length; i++) {
+        const r = relNodes[i];
+        const id = r.getAttribute('Id') || '';
+        const target = r.getAttribute('Target') || '';
+        if (id && target && /media\//i.test(target)) {
+          const cleanPath = target.startsWith('/') ? target.slice(1) : `word/${target.replace(/^\.\.\//, '')}`;
+          const mediaFile = zip.file(cleanPath);
+          if (mediaFile) {
+            const ext = cleanPath.split('.').pop()?.toLowerCase() || '';
+            const mimeMap: Record<string, string> = {
+              png: 'image/png',
+              jpg: 'image/jpeg',
+              jpeg: 'image/jpeg',
+              gif: 'image/gif',
+              webp: 'image/webp',
+              svg: 'image/svg+xml',
+            };
+            const mime = mimeMap[ext];
+            if (mime) {
+              const b64 = await mediaFile.async('base64');
+              relMap[id] = `data:${mime};base64,${b64}`;
+            }
+          }
+        }
       }
-      if (node.nodeType !== Node.ELEMENT_NODE) return '';
-      const el = node as HTMLElement;
-      const tag = el.tagName.toLowerCase();
+    }
 
-      if (tag === 'img') {
-        const src = el.getAttribute('src') || '';
-        if (src.startsWith('data:image/')) {
-          return `\n[[IMG:${src}]]\n`;
+    // 2. Parse word/document.xml
+    const xmlStr = await docXmlFile.async('text');
+    const xmlDoc = new DOMParser().parseFromString(xmlStr, 'application/xml');
+
+    const extractRunOrMath = (node: Node): string => {
+      if (node.nodeType !== Node.ELEMENT_NODE) return '';
+      const el = node as Element;
+      const name = el.localName;
+
+      // Word OMML Equation (<m:oMath> or <m:oMathPara>)
+      if (name === 'oMath' || name === 'oMathPara') {
+        const latex = ommlChildrenToLatex(el).replace(/\s+/g, ' ').trim();
+        return latex ? ` $${latex}$ ` : '';
+      }
+
+      // Text run <w:t>
+      if (name === 't') {
+        return el.textContent || '';
+      }
+
+      if (name === 'tab') {
+        return '\t';
+      }
+
+      if (name === 'br') {
+        return '\n';
+      }
+
+      // Embedded image (<a:blip r:embed="rIdX"/> or <v:imagedata r:id="rIdX"/>)
+      if (name === 'blip' || name === 'imagedata') {
+        const rId =
+          el.getAttribute('r:embed') ||
+          el.getAttribute('r:id') ||
+          el.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'embed') ||
+          el.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') ||
+          '';
+        if (rId && relMap[rId]) {
+          return `\n[[IMG:${relMap[rId]}]]\n`;
         }
         return '';
       }
 
-      if (tag === 'br') return '\n';
-
-      if (tag === 'table') {
-        const rows = Array.from(el.querySelectorAll('tr')).map((tr) =>
-          Array.from(tr.querySelectorAll('th, td'))
-            .map((cell) => (cell.textContent || '').replace(/\s+/g, ' ').trim())
-            .join(' | ')
-        );
-        return `\n${rows.join('\n')}\n`;
+      // Skip non-content property nodes
+      if (name === 'pPr' || name === 'rPr' || name === 'tblPr' || name === 'tcPr') {
+        return '';
       }
 
-      if (tag === 'ol') {
-        let olOut = '';
-        let liIdx = 1;
-        el.childNodes.forEach((child) => {
-          if (child.nodeType === Node.ELEMENT_NODE && (child as HTMLElement).tagName.toLowerCase() === 'li') {
-            const liText = walk(child).trim();
-            if (liText) {
-              // Only prepend number if text doesn't already start with a question number or option
-              const alreadyNumbered = /^(?:Q\.?\s*\d+|\d+[.)]|\([A-D]\))/i.test(liText);
-              olOut += (alreadyNumbered ? liText : `${liIdx}. ${liText}`) + '\n';
-              liIdx++;
-            }
-          }
-        });
-        return olOut;
+      let out = '';
+      for (let i = 0; i < el.childNodes.length; i++) {
+        out += extractRunOrMath(el.childNodes[i]);
       }
-
-      let inner = '';
-      el.childNodes.forEach((child) => {
-        inner += walk(child);
-      });
-
-      if (['p', 'div', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'].includes(tag)) {
-        return `${inner}\n`;
-      }
-      return inner;
+      return out;
     };
 
-    doc.body.childNodes.forEach((child) => {
-      const chunk = walk(child);
-      if (chunk) lines.push(chunk);
-    });
+    const body = xmlDoc.getElementsByTagNameNS('*', 'body')[0];
+    if (!body) {
+      const raw = await mammoth.extractRawText({ arrayBuffer: buffer });
+      return raw.value || '';
+    }
 
-    return lines.join('');
+    const lines: string[] = [];
+    for (let i = 0; i < body.childNodes.length; i++) {
+      const child = body.childNodes[i];
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      const el = child as Element;
+
+      if (el.localName === 'p') {
+        lines.push(extractRunOrMath(el));
+      } else if (el.localName === 'tbl') {
+        const rows = el.getElementsByTagNameNS('*', 'tr');
+        for (let r = 0; r < rows.length; r++) {
+          const cells = rows[r].getElementsByTagNameNS('*', 'tc');
+          const cellTexts: string[] = [];
+          for (let c = 0; c < cells.length; c++) {
+            cellTexts.push(extractRunOrMath(cells[c]).replace(/\s+/g, ' ').trim());
+          }
+          lines.push(cellTexts.join(' | '));
+        }
+      }
+    }
+
+    return lines.join('\n');
   } catch {
     const raw = await mammoth.extractRawText({ arrayBuffer: buffer });
     return raw.value || '';
