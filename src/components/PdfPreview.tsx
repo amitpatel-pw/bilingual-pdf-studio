@@ -35,6 +35,117 @@ const FooterIcon: React.FC<{ icon: FooterLink['icon']; color: string }> = ({ ico
   }
 };
 
+
+function normCell(s: string): string {
+  return (s || '').replace(/\s+/g, '').replace(/[.,।]+$/g, '').toLowerCase();
+}
+
+const QuestionTables: React.FC<{
+  enTables?: string[][][];
+  hiTables?: string[][][];
+  enColor: string;
+  hiColor: string;
+}> = ({ enTables, hiTables, enColor, hiColor }) => {
+  const enList = enTables || [];
+  const hiList = hiTables || [];
+  const count = Math.max(enList.length, hiList.length);
+  if (count === 0) return null;
+
+  const renderSingleTable = (rows: string[][], color: string, key: string, isHindi = false) => (
+    <div key={key} className="overflow-x-auto my-2">
+      <table
+        className={`w-full border-collapse border border-slate-400 text-[11.5px] ${
+          isHindi ? 'font-devanagari' : ''
+        }`}
+        style={{ color }}
+      >
+        <tbody>
+          {rows.map((row, rIdx) => (
+            <tr key={rIdx} className={rIdx === 0 ? 'bg-slate-100 font-bold' : 'bg-white'}>
+              {row.map((cell, cIdx) => (
+                <td key={cIdx} className="border border-slate-400 px-2.5 py-1 align-top">
+                  <MathText text={cell} />
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+
+  return (
+    <div className="pl-4 my-1.5 space-y-2">
+      {Array.from({ length: count }).map((_, idx) => {
+        const enT = enList[idx];
+        const hiT = hiList[idx];
+        if (enT && !hiT) return renderSingleTable(enT, enColor, `en-${idx}`);
+        if (!enT && hiT) return renderSingleTable(hiT, hiColor, `hi-${idx}`, true);
+        if (!enT || !hiT) return null;
+
+        // Check if same dimensions and data rows (rows 1..N) are mostly identical (e.g. numbers in DI tables)
+        const sameDims =
+          enT.length === hiT.length &&
+          enT.every((row, r) => row.length === hiT[r].length);
+
+        let identicalDataCells = 0;
+        let totalDataCells = 0;
+        if (sameDims && enT.length > 1) {
+          for (let r = 1; r < enT.length; r++) {
+            for (let c = 0; c < enT[r].length; c++) {
+              totalDataCells++;
+              if (normCell(enT[r][c]) === normCell(hiT[r][c])) identicalDataCells++;
+            }
+          }
+        }
+
+        // If >= 60% of data cells are identical (numbers/values), render ONE combined table with EN / HI headings
+        if (sameDims && totalDataCells > 0 && identicalDataCells / totalDataCells >= 0.6) {
+          return (
+            <div key={`comb-${idx}`} className="overflow-x-auto my-2">
+              <table className="w-full border-collapse border border-slate-400 text-[11.5px]">
+                <tbody>
+                  {enT.map((row, rIdx) => (
+                    <tr key={rIdx} className={rIdx === 0 ? 'bg-slate-100 font-bold' : 'bg-white'}>
+                      {row.map((enCell, cIdx) => {
+                        const hiCell = hiT[rIdx][cIdx] || '';
+                        const same = normCell(enCell) === normCell(hiCell) || !hiCell;
+                        return (
+                          <td key={cIdx} className="border border-slate-400 px-2.5 py-1 align-top">
+                            <MathText text={enCell} style={{ color: enColor }} />
+                            {!same && (
+                              <>
+                                <span className="text-slate-400 mx-1">/</span>
+                                <MathText
+                                  text={hiCell}
+                                  className="font-devanagari"
+                                  style={{ color: hiColor }}
+                                />
+                              </>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+
+        // Otherwise (e.g. Match the Following with different English & Hindi text), render separate EN and HI tables
+        return (
+          <div key={`sep-${idx}`} className="space-y-1.5">
+            {renderSingleTable(enT, enColor, `en-${idx}`)}
+            {renderSingleTable(hiT, hiColor, `hi-${idx}`, true)}
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
 export const PdfPreview: React.FC<PdfPreviewProps> = ({ chapters, config }) => {
   const totalQuestions = chapters.reduce((sum, c) => sum + c.questions.length, 0);
   const { colors, cover, watermark, footerLinks } = config;
@@ -360,15 +471,20 @@ export const PdfPreview: React.FC<PdfPreviewProps> = ({ chapters, config }) => {
                                 </div>
                               )}
                               <div className="px-3.5 py-2.5 space-y-2">
-                                {q.passageImageDataUrl && (
-                                  <div className="flex justify-center py-1">
+                                {(q.passageImages?.length
+                                  ? q.passageImages
+                                  : q.passageImageDataUrl
+                                  ? [q.passageImageDataUrl]
+                                  : []
+                                ).map((imgSrc, imgIdx) => (
+                                  <div key={imgIdx} className="flex justify-center py-1">
                                     <img
-                                      src={q.passageImageDataUrl}
-                                      alt="DI Chart / Diagram"
+                                      src={imgSrc}
+                                      alt={`Diagram ${imgIdx + 1}`}
                                       className="max-h-[260px] max-w-full object-contain rounded border border-slate-200 bg-white"
                                     />
                                   </div>
-                                )}
+                                ))}
                                 {q.passageEn && (
                                   <div
                                     className={`${scaleClasses.q} whitespace-pre-line text-justify`}
@@ -402,15 +518,7 @@ export const PdfPreview: React.FC<PdfPreviewProps> = ({ chapters, config }) => {
                                     }`,
                             }}
                           >
-                            {q.questionImageDataUrl && (
-                              <div className="mb-2 pl-4">
-                                <img
-                                  src={q.questionImageDataUrl}
-                                  alt="Question Diagram"
-                                  className="max-h-[200px] max-w-full object-contain rounded border border-slate-200 bg-white"
-                                />
-                              </div>
-                            )}
+
                           {/* English Question */}
                           {q.enText && (
                             <div className={`${scaleClasses.q} font-medium flex gap-1.5`}>
@@ -450,6 +558,38 @@ export const PdfPreview: React.FC<PdfPreviewProps> = ({ chapters, config }) => {
                               />
                             </div>
                           )}
+
+                          {/* All Question Images (1, 2, or more — Figure X, Answer Figures, DI Graphs, etc.) */}
+                          {(q.questionImages?.length
+                            ? q.questionImages
+                            : q.questionImageDataUrl
+                            ? [q.questionImageDataUrl]
+                            : []
+                          ).length > 0 && (
+                            <div className="my-2 pl-4 flex flex-wrap items-center gap-3">
+                              {(q.questionImages?.length
+                                ? q.questionImages
+                                : q.questionImageDataUrl
+                                ? [q.questionImageDataUrl]
+                                : []
+                              ).map((imgSrc, imgIdx) => (
+                                <img
+                                  key={imgIdx}
+                                  src={imgSrc}
+                                  alt={`Question Figure ${imgIdx + 1}`}
+                                  className="max-h-[220px] max-w-full object-contain rounded border border-slate-200 bg-white p-0.5"
+                                />
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Structured Tables (Match the Following / DI Tables) */}
+                          <QuestionTables
+                            enTables={q.enTables}
+                            hiTables={q.hiTables}
+                            enColor={colors.englishQuestion}
+                            hiColor={colors.hindiQuestion}
+                          />
 
                           {/* Options + Inline Answer Key Row (Matches Reference PDF!) */}
                           <div className="mt-2 pl-4 flex items-start justify-between gap-3">

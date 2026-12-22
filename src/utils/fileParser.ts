@@ -10,6 +10,7 @@ export interface ParsedPassage {
   title: string;
   text: string;
   imageDataUrl?: string;
+  images?: string[];
 }
 
 export interface ParsedSingleLang {
@@ -26,6 +27,8 @@ export interface ParsedSingleLang {
         D: { text: string; imageDataUrl?: string };
       };
       imageDataUrl?: string;
+      images?: string[];
+      tables?: string[][][];
     }
   >;
   passages: Record<number, ParsedPassage>;
@@ -167,7 +170,10 @@ function ommlNodeToLatex(node: Node): string {
   if (name === 'sSup') {
     const base = getDirectChildByLocalName(el, 'e');
     const sup = getDirectChildByLocalName(el, 'sup');
-    return `{${base ? ommlChildrenToLatex(base) : ''}}^{${sup ? ommlChildrenToLatex(sup) : ''}}`;
+    let supTex = sup ? ommlChildrenToLatex(sup).trim() : '';
+    // Avoid double caret when degree symbol ° is already inside <m:sup>
+    if (supTex === '^\\circ' || supTex === '°') supTex = '\\circ';
+    return `{${base ? ommlChildrenToLatex(base) : ''}}^{${supTex}}`;
   }
 
   // Subscript: <m:sSub><m:e>...</m:e><m:sub>...</m:sub></m:sSub>
@@ -295,6 +301,30 @@ export async function extractTextFromDocx(buffer: ArrayBuffer): Promise<string> 
         return latex ? ` $${latex}$ ` : '';
       }
 
+      // Word run <w:r>: check for superscript / subscript formatting
+      if (name === 'r') {
+        let vertAlign = '';
+        const rPr = getDirectChildByLocalName(el, 'rPr');
+        if (rPr) {
+          const va = getDirectChildByLocalName(rPr, 'vertAlign');
+          if (va) {
+            vertAlign = va.getAttribute('w:val') || va.getAttribute('val') || '';
+          }
+        }
+        let runContent = '';
+        for (let i = 0; i < el.childNodes.length; i++) {
+          runContent += extractRunOrMath(el.childNodes[i]);
+        }
+        if (!runContent) return '';
+        if (vertAlign === 'superscript' && !runContent.includes('[[IMG:')) {
+          return `<sup>${runContent}</sup>`;
+        }
+        if (vertAlign === 'subscript' && !runContent.includes('[[IMG:')) {
+          return `<sub>${runContent}</sub>`;
+        }
+        return runContent;
+      }
+
       // Text run <w:t>
       if (name === 't') {
         return el.textContent || '';
@@ -350,13 +380,19 @@ export async function extractTextFromDocx(buffer: ArrayBuffer): Promise<string> 
         lines.push(extractRunOrMath(el));
       } else if (el.localName === 'tbl') {
         const rows = el.getElementsByTagNameNS('*', 'tr');
+        const tableData: string[][] = [];
         for (let r = 0; r < rows.length; r++) {
           const cells = rows[r].getElementsByTagNameNS('*', 'tc');
           const cellTexts: string[] = [];
           for (let c = 0; c < cells.length; c++) {
             cellTexts.push(extractRunOrMath(cells[c]).replace(/\s+/g, ' ').trim());
           }
-          lines.push(cellTexts.join(' | '));
+          if (cellTexts.some((ct) => ct.length > 0)) {
+            tableData.push(cellTexts);
+          }
+        }
+        if (tableData.length > 0) {
+          lines.push(`[[TBL:${encodeURIComponent(JSON.stringify(tableData))}]]`);
         }
       }
     }
@@ -629,14 +665,41 @@ function cleanNoise(raw: string): string {
 }
 
 /**
- * Helper to extract an embedded [[IMG:data:image/...]] marker out of a text block
+ * Helper to extract ALL embedded [[IMG:data:image/...]] images and [[TBL:...]] tables from a block
  */
-function extractEmbeddedImage(block: string): { text: string; imageDataUrl?: string } {
-  const imgMatch = block.match(/\[\[IMG:(data:image\/[^\]]+)\]\]/);
-  if (!imgMatch) return { text: block };
-  const imageDataUrl = imgMatch[1];
-  const text = block.replace(/\[\[IMG:data:image\/[^\]]+\]\]/g, '').trim();
-  return { text, imageDataUrl };
+function extractEmbeddedMedia(block: string): {
+  text: string;
+  imageDataUrl?: string;
+  images: string[];
+  tables: string[][][];
+} {
+  const images: string[] = [];
+  const imgRegex = /\[\[IMG:(data:image\/[^\]]+)\]\]/g;
+  let im: RegExpExecArray | null;
+  while ((im = imgRegex.exec(block)) !== null) {
+    images.push(im[1]);
+  }
+
+  const tables: string[][][] = [];
+  const tblRegex = /\[\[TBL:([^\]]+)\]\]/g;
+  let tm: RegExpExecArray | null;
+  while ((tm = tblRegex.exec(block)) !== null) {
+    try {
+      const parsed = JSON.parse(decodeURIComponent(tm[1]));
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        tables.push(parsed);
+      }
+    } catch {
+      // ignore malformed table
+    }
+  }
+
+  const text = block
+    .replace(/\[\[IMG:data:image\/[^\]]+\]\]/g, '')
+    .replace(/\[\[TBL:[^\]]+\]\]/g, '')
+    .trim();
+
+  return { text, imageDataUrl: images[0], images, tables };
 }
 
 /**
@@ -778,7 +841,7 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
     if (m[1]) {
       // Direction / Passage / Puzzle / DI block
       const dirHeader = m[1].trim();
-      const { text: cleanPassageBlock, imageDataUrl } = extractEmbeddedImage(rawContent);
+      const { text: cleanPassageBlock, imageDataUrl, images: passageImages } = extractEmbeddedMedia(rawContent);
       const lines = cleanPassageBlock.split('\n');
       const titleParts = [dirHeader];
       let bodyStart = 0;
@@ -801,6 +864,7 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
         title: titleParts.join(' ').replace(/\s+/g, ' ').trim(),
         text: lines.slice(bodyStart).join('\n').trim(),
         imageDataUrl,
+        images: passageImages.length ? passageImages : undefined,
       };
     } else {
       const qnum = Number(m[2] || m[3]);
@@ -817,7 +881,8 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
         body = body.replace(inlineAns[0], '').trim();
       }
 
-      const optAMatch = body.match(/(?:\(A\)|\bA\))\s*/);
+      // Prioritize explicit "(A)" so math expressions like "(90° - A)" never get misread as Option A
+      const optAMatch = body.match(/\(A\)\s*/) || body.match(/(?:^|\n)\s*A\)\s*/);
       let qTextRaw = body;
       const opts: {
         A: { text: string; imageDataUrl?: string };
@@ -834,14 +899,17 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
       if (optAMatch && optAMatch.index !== undefined) {
         qTextRaw = body.slice(0, optAMatch.index).trim();
         const optsStr = body.slice(optAMatch.index);
-        const optMatches = [...optsStr.matchAll(/(?:\(([A-D])\)|\b([A-D])\))\s*/g)];
+        const hasParenOpts = /\(A\)/.test(optsStr);
+        const optMatches = hasParenOpts
+          ? [...optsStr.matchAll(/\(([A-D])\)\s*/g)]
+          : [...optsStr.matchAll(/(?:^|\n|\s)([A-D])\)\s*/g)];
         for (let i = 0; i < optMatches.length; i++) {
           const key = (optMatches[i][1] || optMatches[i][2]) as 'A' | 'B' | 'C' | 'D';
           const s = (optMatches[i].index ?? 0) + optMatches[i][0].length;
           const e =
             i + 1 < optMatches.length ? (optMatches[i + 1].index ?? optsStr.length) : optsStr.length;
           const rawOpt = optsStr.slice(s, e);
-          const { text: optText, imageDataUrl: optImg } = extractEmbeddedImage(rawOpt);
+          const { text: optText, imageDataUrl: optImg } = extractEmbeddedMedia(rawOpt);
           opts[key] = {
             text: optText.replace(/\s+/g, ' ').trim(),
             imageDataUrl: optImg,
@@ -849,17 +917,14 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
         }
       }
 
-      const { text: qText, imageDataUrl } = extractEmbeddedImage(qTextRaw);
+      const { text: qText, imageDataUrl, images: qImages, tables: qTables } = extractEmbeddedMedia(qTextRaw);
 
+      // Preserve line breaks between paragraphs / pointers / statements
       const formattedQText = qText
         .split(/\n+/)
         .map((line) => line.replace(/\s+/g, ' ').trim())
         .filter(Boolean)
-        .reduce((acc, line, i) => {
-          if (i === 0) return line;
-          const isSubItem = /^(?:\d+[.)]|[IVX]+[.)]|Statement\s*\d+|कथन\s*\d+|List\s*[-–]?\s*[I12]|सूची)/i.test(line);
-          return acc + (isSubItem ? '\n' : ' ') + line;
-        }, '');
+        .join('\n');
 
       if (!(qnum in questions)) {
         questionOrder.push(qnum);
@@ -868,6 +933,8 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
         text: formattedQText,
         options: opts,
         imageDataUrl,
+        images: qImages.length ? qImages : undefined,
+        tables: qTables.length ? qTables : undefined,
       };
     }
   }
@@ -925,7 +992,11 @@ export function mergeBilingualPapers(
       passageEn: enP?.text || undefined,
       passageHi: hiP?.text || undefined,
       passageImageDataUrl: enP?.imageDataUrl || hiP?.imageDataUrl || undefined,
+      passageImages: enP?.images?.length ? enP.images : hiP?.images?.length ? hiP.images : undefined,
       questionImageDataUrl: enQ?.imageDataUrl || hiQ?.imageDataUrl || undefined,
+      questionImages: enQ?.images?.length ? enQ.images : hiQ?.images?.length ? hiQ.images : undefined,
+      enTables: enQ?.tables?.length ? enQ.tables : undefined,
+      hiTables: hiQ?.tables?.length ? hiQ.tables : undefined,
       enText: enQ?.text || '',
       hiText: hiQ?.text || '',
       options: {

@@ -12,8 +12,13 @@ export interface QuestionItem {
   passageEn?: string;
   passageHi?: string;
   passageImageDataUrl?: string;
-  // Optional diagram/graph image for this specific question
+  passageImages?: string[];
+  // Optional diagram/graph images (1, 2, or more) for this specific question
   questionImageDataUrl?: string;
+  questionImages?: string[];
+  // Optional structured tables (Match the Following, DI tables, etc.)
+  enTables?: string[][][];
+  hiTables?: string[][][];
   enText: string;
   hiText: string;
   options: {

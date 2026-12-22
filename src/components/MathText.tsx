@@ -8,8 +8,32 @@ interface MathTextProps {
 }
 
 /**
- * Renders mixed plain text (English/Hindi) and inline/display LaTeX ($...$ or $$...$$)
- * safely using KaTeX. Falls back gracefully to raw text if LaTeX has syntax issues.
+ * Renders plain text with inline <sup>/<sub> tags (from Word superscript/subscript)
+ */
+function renderInlineSupSub(str: string, keyPrefix: string): React.ReactNode[] {
+  const tokens = str.split(/(<sup>[\s\S]*?<\/sup>|<sub>[\s\S]*?<\/sub>)/gi);
+  return tokens.map((tok, i) => {
+    if (/^<sup>/i.test(tok) && /<\/sup>$/i.test(tok)) {
+      return (
+        <sup key={`${keyPrefix}-sup-${i}`} className="text-[0.72em] leading-none align-super">
+          {tok.slice(5, -6)}
+        </sup>
+      );
+    }
+    if (/^<sub>/i.test(tok) && /<\/sub>$/i.test(tok)) {
+      return (
+        <sub key={`${keyPrefix}-sub-${i}`} className="text-[0.72em] leading-none align-sub">
+          {tok.slice(5, -6)}
+        </sub>
+      );
+    }
+    return <React.Fragment key={`${keyPrefix}-txt-${i}`}>{tok}</React.Fragment>;
+  });
+}
+
+/**
+ * Renders mixed plain text (English/Hindi), Word <sup>/<sub>, and inline/display LaTeX ($...$ or $$...$$)
+ * safely using KaTeX.
  */
 export const MathText: React.FC<MathTextProps> = ({ text, className, style }) => {
   if (!text) return null;
@@ -37,7 +61,7 @@ export const MathText: React.FC<MathTextProps> = ({ text, className, style }) =>
             return <span key={idx}>{part}</span>;
           }
         }
-        return <React.Fragment key={idx}>{part}</React.Fragment>;
+        return <React.Fragment key={idx}>{renderInlineSupSub(part, String(idx))}</React.Fragment>;
       })}
     </span>
   );
