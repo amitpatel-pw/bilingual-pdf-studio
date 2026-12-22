@@ -5,9 +5,23 @@ import { QuestionItem } from '../types';
 // Dynamic worker URL matching installed pdfjs-dist version (prevents API/Worker mismatch)
 pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
 
+export interface ParsedPassage {
+  title: string;
+  text: string;
+  imageDataUrl?: string;
+}
+
 export interface ParsedSingleLang {
   titleGuess: string;
-  questions: Record<number, { text: string; options: { A: string; B: string; C: string; D: string } }>;
+  questions: Record<
+    number,
+    {
+      text: string;
+      options: { A: string; B: string; C: string; D: string };
+      imageDataUrl?: string;
+    }
+  >;
+  passages: Record<number, ParsedPassage>;
   answers: Record<number, string>;
   solutions: Record<number, string>;
 }
@@ -46,11 +60,69 @@ export async function fetchRemoteFileAsArrayBuffer(
 }
 
 /**
- * Extract text from a DOCX ArrayBuffer using mammoth
+ * Extract text + embedded images (DI graphs, charts, diagrams) + tables from DOCX using mammoth
  */
 export async function extractTextFromDocx(buffer: ArrayBuffer): Promise<string> {
-  const result = await mammoth.extractRawText({ arrayBuffer: buffer });
-  return result.value || '';
+  try {
+    const htmlRes = await mammoth.convertToHtml({ arrayBuffer: buffer });
+    const html = htmlRes.value || '';
+    if (!html.trim()) {
+      const raw = await mammoth.extractRawText({ arrayBuffer: buffer });
+      return raw.value || '';
+    }
+
+    // Parse HTML in browser DOM to preserve text, tables, and embedded base64 images
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const lines: string[] = [];
+
+    const walk = (node: Node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        return node.textContent || '';
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return '';
+      const el = node as HTMLElement;
+      const tag = el.tagName.toLowerCase();
+
+      if (tag === 'img') {
+        const src = el.getAttribute('src') || '';
+        if (src.startsWith('data:image/')) {
+          return `\n[[IMG:${src}]]\n`;
+        }
+        return '';
+      }
+
+      if (tag === 'br') return '\n';
+
+      if (tag === 'table') {
+        const rows = Array.from(el.querySelectorAll('tr')).map((tr) =>
+          Array.from(tr.querySelectorAll('th, td'))
+            .map((cell) => (cell.textContent || '').replace(/\s+/g, ' ').trim())
+            .join(' | ')
+        );
+        return `\n${rows.join('\n')}\n`;
+      }
+
+      let inner = '';
+      el.childNodes.forEach((child) => {
+        inner += walk(child);
+      });
+
+      if (['p', 'div', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'].includes(tag)) {
+        return `${inner}\n`;
+      }
+      return inner;
+    };
+
+    doc.body.childNodes.forEach((child) => {
+      const chunk = walk(child);
+      if (chunk) lines.push(chunk);
+    });
+
+    return lines.join('');
+  } catch {
+    const raw = await mammoth.extractRawText({ arrayBuffer: buffer });
+    return raw.value || '';
+  }
 }
 
 /**
@@ -132,46 +204,73 @@ export async function extractTextFromPdf(buffer: ArrayBuffer): Promise<string> {
     }
   }
 
-  return pageTexts.join('\n');
+  const combined = pageTexts.join('\n').trim();
+  if (combined.length < 30) {
+    throw new Error(
+      'Ye PDF scanned / image-based hai (is me selectable text nahi hai). Neeche "AI Smart OCR" checkbox ON karke apni Gemini API Key se import karein — saare passages aur questions automatic extract ho jayenge.'
+    );
+  }
+  return combined;
 }
 
 /**
- * Optional Gemini Vision AI OCR for legacy-font Hindi / Math PDFs
+ * Gemini Vision AI OCR (Batched for multi-page PDFs up to 40 pages).
+ * Extracts Passages (Comprehension / Cloze Test / Puzzles / DI), Questions, Options, Answer Keys & Solutions.
  */
 export async function extractQuestionsWithGeminiOcr(
   buffer: ArrayBuffer,
   apiKey: string,
-  lang: 'en' | 'hi'
+  lang: 'en' | 'hi',
+  onProgress?: (msg: string) => void
 ): Promise<ParsedSingleLang> {
   const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
   const pdf = await loadingTask.promise;
 
-  const images: { mime_type: string; data: string }[] = [];
-  const maxPages = Math.min(pdf.numPages, 12);
+  const totalPages = Math.min(pdf.numPages, 40);
+  const BATCH_SIZE = 5;
 
-  for (let p = 1; p <= maxPages; p++) {
-    const page = await pdf.getPage(p);
-    const viewport = page.getViewport({ scale: 1.5 });
-    const canvas = document.createElement('canvas');
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) continue;
-    await page.render({ canvasContext: ctx, viewport }).promise;
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-    images.push({
-      mime_type: 'image/jpeg',
-      data: dataUrl.split(',')[1],
-    });
-  }
+  const allQuestions: ParsedSingleLang['questions'] = {};
+  const allPassages: ParsedSingleLang['passages'] = {};
+  const allAnswers: Record<number, string> = {};
+  const allSolutions: Record<number, string> = {};
+  let titleGuess = 'Untitled Chapter';
 
-  const prompt = `Extract ALL questions, options (A, B, C, D), Answer Key, and Solutions (if present) from these ${
-    lang === 'hi' ? 'Hindi' : 'English'
-  } exam question paper pages.
+  for (let startPage = 1; startPage <= totalPages; startPage += BATCH_SIZE) {
+    const endPage = Math.min(startPage + BATCH_SIZE - 1, totalPages);
+    onProgress?.(
+      `AI Smart OCR (${lang.toUpperCase()}): scanning pages ${startPage}-${endPage} of ${totalPages}...`
+    );
+
+    const images: { mime_type: string; data: string }[] = [];
+    for (let p = startPage; p <= endPage; p++) {
+      const page = await pdf.getPage(p);
+      const viewport = page.getViewport({ scale: 1.4 });
+      const canvas = document.createElement('canvas');
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+      images.push({
+        mime_type: 'image/jpeg',
+        data: dataUrl.split(',')[1],
+      });
+    }
+
+    const prompt = `Extract ALL passages/directions (Comprehension, Cloze Test, Puzzle, Seating Arrangement, Data Interpretation tables/descriptions), questions, options (A, B, C, D), Answer Key, and Solutions (if present) from these ${
+      lang === 'hi' ? 'Hindi' : 'English'
+    } exam question paper pages.
 Use clean Unicode ${lang === 'hi' ? 'Devanagari Hindi' : 'English'} and wrap mathematical formulas/symbols in $...$ LaTeX.
+IMPORTANT:
+- Whenever a "Directions (X-Y)" / "निर्देश (X-Y)" passage, cloze test paragraph, puzzle, or DI data appears before question X, put it in "passages" keyed by the FIRST question number "X" (e.g., "1", "5", "10").
+- Do NOT put the next passage inside the previous question's option (D).
 Return STRICT JSON ONLY with this exact schema (no markdown fences):
 {
   "titleGuess": "Chapter Name",
+  "passages": {
+    "1": { "title": "Directions (1-5): Read the following passage...", "text": "Full passage / puzzle / DI text..." }
+  },
   "questions": {
     "1": { "text": "...", "options": { "A": "...", "B": "...", "C": "...", "D": "..." } }
   },
@@ -179,77 +278,91 @@ Return STRICT JSON ONLY with this exact schema (no markdown fences):
   "solutions": { "1": "..." }
 }`;
 
-  const body = {
-    contents: [
-      {
-        parts: [{ text: prompt }, ...images.map((img) => ({ inline_data: img }))],
-      },
-    ],
-    generationConfig: {
-      temperature: 0.1,
-      responseMimeType: 'application/json',
-    },
-  };
-
-  const resp = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-      apiKey.trim()
-    )}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    }
-  );
-
-  if (!resp.ok) {
-    const txt = await resp.text();
-    throw new Error(`Gemini OCR error (${resp.status}): ${txt.slice(0, 180)}`);
-  }
-
-  const json = await resp.json();
-  const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-  const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-  const parsed = JSON.parse(cleaned);
-
-  const questions: ParsedSingleLang['questions'] = {};
-  for (const [k, v] of Object.entries(parsed.questions || {})) {
-    const num = Number(k);
-    if (!Number.isNaN(num) && v && typeof v === 'object') {
-      const qv = v as { text?: string; options?: Record<string, string> };
-      questions[num] = {
-        text: qv.text || '',
-        options: {
-          A: qv.options?.A || '',
-          B: qv.options?.B || '',
-          C: qv.options?.C || '',
-          D: qv.options?.D || '',
+    const body = {
+      contents: [
+        {
+          parts: [{ text: prompt }, ...images.map((img) => ({ inline_data: img }))],
         },
-      };
-    }
-  }
+      ],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+      },
+    };
 
-  const answers: Record<number, string> = {};
-  for (const [k, v] of Object.entries(parsed.answers || {})) {
-    const num = Number(k);
-    if (!Number.isNaN(num) && typeof v === 'string') {
-      answers[num] = v.replace(/[^A-Da-d]/g, '').toUpperCase();
-    }
-  }
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+        apiKey.trim()
+      )}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }
+    );
 
-  const solutions: Record<number, string> = {};
-  for (const [k, v] of Object.entries(parsed.solutions || {})) {
-    const num = Number(k);
-    if (!Number.isNaN(num) && typeof v === 'string') {
-      solutions[num] = v;
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw new Error(`Gemini OCR error (${resp.status}): ${txt.slice(0, 180)}`);
+    }
+
+    const json = await resp.json();
+    const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+    const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+    const parsed = JSON.parse(cleaned);
+
+    if (startPage === 1 && parsed.titleGuess) {
+      titleGuess = parsed.titleGuess;
+    }
+
+    for (const [k, v] of Object.entries(parsed.passages || {})) {
+      const num = Number(k);
+      if (!Number.isNaN(num) && v && typeof v === 'object') {
+        const pv = v as { title?: string; text?: string };
+        allPassages[num] = {
+          title: pv.title || '',
+          text: pv.text || '',
+        };
+      }
+    }
+
+    for (const [k, v] of Object.entries(parsed.questions || {})) {
+      const num = Number(k);
+      if (!Number.isNaN(num) && v && typeof v === 'object') {
+        const qv = v as { text?: string; options?: Record<string, string> };
+        allQuestions[num] = {
+          text: qv.text || '',
+          options: {
+            A: qv.options?.A || '',
+            B: qv.options?.B || '',
+            C: qv.options?.C || '',
+            D: qv.options?.D || '',
+          },
+        };
+      }
+    }
+
+    for (const [k, v] of Object.entries(parsed.answers || {})) {
+      const num = Number(k);
+      if (!Number.isNaN(num) && typeof v === 'string') {
+        allAnswers[num] = v.replace(/[^A-Da-d]/g, '').toUpperCase();
+      }
+    }
+
+    for (const [k, v] of Object.entries(parsed.solutions || {})) {
+      const num = Number(k);
+      if (!Number.isNaN(num) && typeof v === 'string') {
+        allSolutions[num] = v;
+      }
     }
   }
 
   return {
-    titleGuess: parsed.titleGuess || 'Untitled Chapter',
-    questions,
-    answers,
-    solutions,
+    titleGuess,
+    questions: allQuestions,
+    passages: allPassages,
+    answers: allAnswers,
+    solutions: allSolutions,
   };
 }
 
@@ -272,9 +385,23 @@ function cleanNoise(raw: string): string {
 }
 
 /**
- * Parse raw extracted text (PDF or DOCX) into Questions, Answer Key, and Solutions.
+ * Helper to extract an embedded [[IMG:data:image/...]] marker out of a text block
+ */
+function extractEmbeddedImage(block: string): { text: string; imageDataUrl?: string } {
+  const imgMatch = block.match(/\[\[IMG:(data:image\/[^\]]+)\]\]/);
+  if (!imgMatch) return { text: block };
+  const imageDataUrl = imgMatch[1];
+  const text = block.replace(/\[\[IMG:data:image\/[^\]]+\]\]/g, '').trim();
+  return { text, imageDataUrl };
+}
+
+/**
+ * Parse raw extracted text (PDF or DOCX) into Passages, Questions, Answer Key, and Solutions.
  * Supports:
- *  - Numbered questions with or without space/tab: "1. Text", "1.\tText", "1.Text", "Q1 Text", "Q4The"
+ *  - Comprehension / Cloze Test / Reasoning Puzzle / Seating Arrangement / DI Passages:
+ *    "Directions (1-5) ...", "Direction (10) ...", "निर्देश (1-5) ...", "Directions for Q. 1-5:", "Passage:", "गद्यांश:"
+ *  - Embedded DOCX images (DI graphs / charts / diagrams)
+ *  - Numbered questions with or without space/tab: "1. Text", "1.\tText", "1.Text", "Q1 Text", "Q9Why"
  *  - Answer Key WITH heading ("Answer Key") OR WITHOUT heading (consecutive "1. (C)" lines)
  *  - Solutions WITH heading ("Hints & Solutions") OR WITHOUT heading ("1. Text Solution:" / "Q1 Text Solution:")
  */
@@ -287,7 +414,9 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
         l.length > 2 &&
         l.length < 60 &&
         !/^(?:Q\.?\s*)?1[\.\)]/i.test(l) &&
-        !/^Q\.?\s*1\b/i.test(l)
+        !/^Q\.?\s*1\b/i.test(l) &&
+        !/^(?:Directions?|निर्देश|Passage|गद्यांश)/i.test(l) &&
+        !l.includes('[[IMG:')
     ) || 'New Chapter';
 
   // 1. Detect Solution section (explicit heading OR first "1. Text Solution:" / "Q1 Text Solution:")
@@ -349,52 +478,102 @@ export function parseRawPaperText(rawText: string): ParsedSingleLang {
     }
   }
 
-  // 5. Parse Questions (handles Q1, Q4The, 1. Text, 1.\tText, 1.Text, Hindi start)
-  const questions: ParsedSingleLang['questions'] = {};
-  const qBlocks = qPart.split(
-    /(?=(?:^|\n)\s*(?:Q\.?\s*\d+(?:\s|[\.:\)]|(?=[A-Za-z\u0900-\u097FΔ]))|\d+[\.\)](?:\s+|(?=[A-Za-z\u0900-\u097FΔ]))))/
+  // 5. Tokenize qPart into Passage/Direction blocks AND Question blocks
+  const tokenRegex = new RegExp(
+    '(?:^|\n)\s*(?:' +
+      // Group 1: Direction / Passage / Puzzle / DI Header
+      '((?:Directions?|निर्देश)\s*(?:for\s*)?(?:\(\s*(?:Q\.?\s*|प्र\.?\s*)?\d+(?:\s*[-–—toसे]+\s*(?:Q\.?\s*|प्र\.?\s*)?\d+)?\s*\)|(?:Q\.?\s*)?\d+\s*[-–—toसे]+\s*(?:Q\.?\s*)?\d+)\s*[:\.\-]?|(?:Directions?|निर्देश|Passage|गद्यांश|Data\s+Interpretation)\s*[:\-])' +
+      '|' +
+      // Group 2/3: Question start: Q1 ..., Q9Why..., 1. ...
+      '(?:Q\.?\s*(\d+)(?=\s|[\.:\)]|[A-Za-z\u0900-\u097FΔ])|(\d+)[\.\)](?=\s+|[A-Za-z\u0900-\u097FΔ]))' +
+      ')',
+    'gi'
   );
 
-  for (const blk of qBlocks) {
-    const qm = blk.match(/^\s*(?:Q\.?\s*(\d+)|(\d+)[\.\)])[\.:\)]?\s*([\s\S]*)/);
-    if (!qm) continue;
-    const qnum = Number(qm[1] || qm[2]);
-    let body = qm[3].trim();
+  const matches = [...qPart.matchAll(tokenRegex)];
+  const questions: ParsedSingleLang['questions'] = {};
+  const passages: Record<number, ParsedPassage> = {};
+  let pendingPassage: ParsedPassage | null = null;
 
-    const inlineAns = body.match(/Correct\s*Ans\s*:\s*\(?([A-Da-d])\)?/i);
-    if (inlineAns) {
-      answers[qnum] = inlineAns[1].toUpperCase();
-      body = body.replace(inlineAns[0], '').trim();
-    }
+  for (let idx = 0; idx < matches.length; idx++) {
+    const m = matches[idx];
+    const start = (m.index ?? 0) + m[0].length;
+    const end = idx + 1 < matches.length ? (matches[idx + 1].index ?? qPart.length) : qPart.length;
+    const rawContent = qPart.slice(start, end).trim();
 
-    const optAMatch = body.match(/(?:\(A\)|\bA\))\s*/);
-    let qText = body;
-    const opts = { A: '', B: '', C: '', D: '' };
+    if (m[1]) {
+      // Direction / Passage / Puzzle / DI block
+      const dirHeader = m[1].trim();
+      const { text: cleanPassageBlock, imageDataUrl } = extractEmbeddedImage(rawContent);
+      const lines = cleanPassageBlock.split('\n');
+      const titleParts = [dirHeader];
+      let bodyStart = 0;
 
-    if (optAMatch && optAMatch.index !== undefined) {
-      qText = body.slice(0, optAMatch.index).trim();
-      const optsStr = body.slice(optAMatch.index);
-      const optMatches = [...optsStr.matchAll(/(?:\(([A-D])\)|\b([A-D])\))\s*/g)];
-      for (let i = 0; i < optMatches.length; i++) {
-        const key = (optMatches[i][1] || optMatches[i][2]) as 'A' | 'B' | 'C' | 'D';
-        const start = (optMatches[i].index ?? 0) + optMatches[i][0].length;
-        const end =
-          i + 1 < optMatches.length ? (optMatches[i + 1].index ?? optsStr.length) : optsStr.length;
-        opts[key] = optsStr.slice(start, end).replace(/\s+/g, ' ').trim();
+      while (bodyStart < lines.length && bodyStart < 2) {
+        const ln = lines[bodyStart].trim();
+        if (
+          /^(?:Read|Study|Complete|Answer|Comprehension|निम्नलिखित|दिए\s*गए|नीचे)/i.test(ln) ||
+          ln.endsWith('questions.')
+        ) {
+          titleParts.push(ln);
+          bodyStart++;
+          if (ln.endsWith('questions.') || ln.endsWith(':')) break;
+        } else {
+          break;
+        }
       }
-    }
 
-    questions[qnum] = {
-      text: qText.replace(/\n+/g, ' ').replace(/\s+/g, ' ').trim(),
-      options: opts,
-    };
+      pendingPassage = {
+        title: titleParts.join(' ').replace(/\s+/g, ' ').trim(),
+        text: lines.slice(bodyStart).join('\n').trim(),
+        imageDataUrl,
+      };
+    } else {
+      const qnum = Number(m[2] || m[3]);
+      if (pendingPassage) {
+        passages[qnum] = pendingPassage;
+        pendingPassage = null;
+      }
+
+      const { text: contentNoImg, imageDataUrl } = extractEmbeddedImage(rawContent);
+      let body = contentNoImg;
+
+      const inlineAns = body.match(/Correct\s*Ans\s*:\s*\(?([A-Da-d])\)?/i);
+      if (inlineAns) {
+        answers[qnum] = inlineAns[1].toUpperCase();
+        body = body.replace(inlineAns[0], '').trim();
+      }
+
+      const optAMatch = body.match(/(?:\(A\)|\bA\))\s*/);
+      let qText = body;
+      const opts = { A: '', B: '', C: '', D: '' };
+
+      if (optAMatch && optAMatch.index !== undefined) {
+        qText = body.slice(0, optAMatch.index).trim();
+        const optsStr = body.slice(optAMatch.index);
+        const optMatches = [...optsStr.matchAll(/(?:\(([A-D])\)|\b([A-D])\))\s*/g)];
+        for (let i = 0; i < optMatches.length; i++) {
+          const key = (optMatches[i][1] || optMatches[i][2]) as 'A' | 'B' | 'C' | 'D';
+          const s = (optMatches[i].index ?? 0) + optMatches[i][0].length;
+          const e =
+            i + 1 < optMatches.length ? (optMatches[i + 1].index ?? optsStr.length) : optsStr.length;
+          opts[key] = optsStr.slice(s, e).replace(/\s+/g, ' ').trim();
+        }
+      }
+
+      questions[qnum] = {
+        text: qText.replace(/\n+/g, ' ').replace(/\s+/g, ' ').trim(),
+        options: opts,
+        imageDataUrl,
+      };
+    }
   }
 
-  return { titleGuess, questions, answers, solutions };
+  return { titleGuess, questions, passages, answers, solutions };
 }
 
 /**
- * Merge parsed English and Hindi papers into a unified QuestionItem[] list
+ * Merge parsed English and Hindi papers (including Passages, DI graphs & Solutions)
  */
 export function mergeBilingualPapers(
   enData: ParsedSingleLang | null,
@@ -409,13 +588,25 @@ export function mergeBilingualPapers(
   return sortedNums.map((num, idx) => {
     const enQ = enData?.questions[num];
     const hiQ = hiData?.questions[num];
+    const enP = enData?.passages?.[num];
+    const hiP = hiData?.passages?.[num];
     const ans = enData?.answers[num] || hiData?.answers[num] || '';
     const solEn = enData?.solutions[num] || '';
     const solHi = hiData?.solutions[num] || '';
 
+    const passageTitle =
+      enP?.title && hiP?.title && enP.title !== hiP.title
+        ? `${enP.title} / ${hiP.title}`
+        : enP?.title || hiP?.title || '';
+
     return {
       id: `q-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
       number: num,
+      passageTitle: passageTitle || undefined,
+      passageEn: enP?.text || undefined,
+      passageHi: hiP?.text || undefined,
+      passageImageDataUrl: enP?.imageDataUrl || hiP?.imageDataUrl || undefined,
+      questionImageDataUrl: enQ?.imageDataUrl || hiQ?.imageDataUrl || undefined,
       enText: enQ?.text || '',
       hiText: hiQ?.text || '',
       options: {

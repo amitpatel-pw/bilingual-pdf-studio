@@ -6,6 +6,13 @@ export interface BilingualOption {
 export interface QuestionItem {
   id: string;
   number: number;
+  // Optional Passage / Comprehension / Puzzle / Seating Arrangement / DI block shown ABOVE this question
+  passageTitle?: string;
+  passageEn?: string;
+  passageHi?: string;
+  passageImageDataUrl?: string;
+  // Optional diagram/graph image for this specific question
+  questionImageDataUrl?: string;
   enText: string;
   hiText: string;
   options: {
@@ -84,6 +91,12 @@ export interface ThemeColors {
   footerText: string;
   footerLinkColor: string;
   examTagColor: string;
+  passageHeaderBg: string;
+  passageHeaderText: string;
+  passageBg: string;
+  passageBorder: string;
+  passageEnText: string;
+  passageHiText: string;
 }
 
 export interface DocumentConfig {

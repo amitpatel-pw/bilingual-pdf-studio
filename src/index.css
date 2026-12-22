@@ -68,6 +68,15 @@
     page-break-inside: avoid;
   }
 
+  .pdf-passage-card {
+    break-inside: auto;
+  }
+
+  .pdf-passage-header {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
   /* Watermark repeats on every printed page */
   .pdf-watermark {
     position: fixed !important;

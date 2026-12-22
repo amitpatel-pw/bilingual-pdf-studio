@@ -331,11 +331,77 @@ export const PdfPreview: React.FC<PdfPreviewProps> = ({ chapters, config }) => {
                       }));
                       const hasLongOption = optEntries.some((o) => o.display.length > 42);
 
+                      const hasPassage = Boolean(
+                        q.passageTitle || q.passageEn || q.passageHi || q.passageImageDataUrl
+                      );
+
                       return (
-                        <article
-                          key={q.id}
-                          className="pdf-question-card pb-3 border-b border-slate-200/90"
-                        >
+                        <React.Fragment key={q.id}>
+                          {/* Passage / Comprehension / Cloze Test / Puzzle / DI Card */}
+                          {hasPassage && (
+                            <div
+                              className="pdf-passage-card rounded-lg border overflow-hidden mb-3"
+                              style={{
+                                backgroundColor: colors.passageBg || '#f8fafc',
+                                borderColor: colors.passageBorder || '#c7d2fe',
+                              }}
+                            >
+                              {q.passageTitle && (
+                                <div
+                                  className="pdf-passage-header px-3.5 py-1.5 text-[11.5px] font-extrabold border-b"
+                                  style={{
+                                    backgroundColor: colors.passageHeaderBg || '#e0e7ff',
+                                    color: colors.passageHeaderText || '#1e3a8a',
+                                    borderColor: colors.passageBorder || '#c7d2fe',
+                                  }}
+                                >
+                                  <MathText text={q.passageTitle} />
+                                </div>
+                              )}
+                              <div className="px-3.5 py-2.5 space-y-2">
+                                {q.passageImageDataUrl && (
+                                  <div className="flex justify-center py-1">
+                                    <img
+                                      src={q.passageImageDataUrl}
+                                      alt="DI Chart / Diagram"
+                                      className="max-h-[260px] max-w-full object-contain rounded border border-slate-200 bg-white"
+                                    />
+                                  </div>
+                                )}
+                                {q.passageEn && (
+                                  <div
+                                    className={`${scaleClasses.q} whitespace-pre-line text-justify`}
+                                    style={{ color: colors.passageEnText || '#1e293b' }}
+                                  >
+                                    <MathText text={q.passageEn} />
+                                  </div>
+                                )}
+                                {q.passageHi && (
+                                  <div
+                                    className={`${scaleClasses.q} font-devanagari whitespace-pre-line text-justify ${
+                                      q.passageEn ? 'pt-1.5 border-t border-slate-200/80' : ''
+                                    }`}
+                                    style={{ color: colors.passageHiText || '#1d4ed8' }}
+                                  >
+                                    <MathText text={q.passageHi} />
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          <article
+                            className="pdf-question-card pb-3 border-b border-slate-200/90"
+                          >
+                            {q.questionImageDataUrl && (
+                              <div className="mb-2 pl-4">
+                                <img
+                                  src={q.questionImageDataUrl}
+                                  alt="Question Diagram"
+                                  className="max-h-[200px] max-w-full object-contain rounded border border-slate-200 bg-white"
+                                />
+                              </div>
+                            )}
                           {/* English Question */}
                           {q.enText && (
                             <div className={`${scaleClasses.q} font-medium flex gap-1.5`}>
@@ -450,6 +516,7 @@ export const PdfPreview: React.FC<PdfPreviewProps> = ({ chapters, config }) => {
                             </div>
                           )}
                         </article>
+                        </React.Fragment>
                       );
                     })}
                   </div>

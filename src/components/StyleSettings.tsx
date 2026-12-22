@@ -200,6 +200,12 @@ export const StyleSettings: React.FC<StyleSettingsProps> = ({ config, setConfig 
               ['footerBg', 'Footer BG'],
               ['footerLinkColor', 'Footer Links'],
               ['examTagColor', 'Shift/Tag Color'],
+              ['passageHeaderBg', 'Passage Header BG'],
+              ['passageHeaderText', 'Passage Header Text'],
+              ['passageBg', 'Passage Box BG'],
+              ['passageBorder', 'Passage Border'],
+              ['passageEnText', 'Passage EN Text'],
+              ['passageHiText', 'Passage HI Text'],
             ] as [keyof ThemeColors, string][]
           ).map(([key, label]) => (
             <label

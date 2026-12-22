@@ -63,6 +63,12 @@ export const DEFAULT_CONFIG: DocumentConfig = {
     footerText: '#334155',
     footerLinkColor: '#1d4ed8',
     examTagColor: '#64748b',
+    passageHeaderBg: '#e0e7ff',
+    passageHeaderText: '#1e3a8a',
+    passageBg: '#f8fafc',
+    passageBorder: '#c7d2fe',
+    passageEnText: '#1e293b',
+    passageHiText: '#1d4ed8',
   },
   footerLinks: [
     {

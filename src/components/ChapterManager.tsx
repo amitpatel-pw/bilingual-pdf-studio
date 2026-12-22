@@ -12,6 +12,8 @@ import {
   ArrowDown,
   Loader2,
   Edit3,
+  BookText,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { ChapterItem, QuestionItem } from '../types';
 import {
@@ -84,7 +86,7 @@ export const ChapterManager: React.FC<ChapterManagerProps> = ({
         throw new Error('AI Smart OCR ke liye Gemini API Key enter karein (neeche box me).');
       }
       setStatusMsg(`Running AI Smart OCR on ${lang.toUpperCase()} PDF (Hindi + Math)...`);
-      return await extractQuestionsWithGeminiOcr(buffer, geminiApiKey, lang);
+      return await extractQuestionsWithGeminiOcr(buffer, geminiApiKey, lang, (msg) => setStatusMsg(msg));
     }
 
     setStatusMsg(`Extracting ${lang.toUpperCase()} PDF text...`);
@@ -131,7 +133,8 @@ export const ChapterManager: React.FC<ChapterManagerProps> = ({
       setHiFile(null);
       setEnUrl('');
       setHiUrl('');
-      setStatusMsg(`Added "${chapterTitle}" (${merged.length} questions)!`);
+      const pCount = merged.filter((q) => q.passageTitle || q.passageEn || q.passageHi || q.passageImageDataUrl).length;
+      setStatusMsg(`Added "${chapterTitle}" (${merged.length} Qs${pCount ? `, ${pCount} Passages/DI` : ""})!`);
       setTimeout(() => setStatusMsg(''), 4000);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Import failed';
@@ -458,6 +461,11 @@ export const ChapterManager: React.FC<ChapterManagerProps> = ({
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="text-xs text-slate-700 line-clamp-2 flex-1">
+                            {(q.passageTitle || q.passageEn || q.passageHi || q.passageImageDataUrl) && (
+                              <span className="inline-flex items-center gap-0.5 mr-1.5 px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 text-[10px] font-bold align-middle">
+                                <BookText className="w-2.5 h-2.5" /> Passage/DI
+                              </span>
+                            )}
                             <span className="font-bold text-indigo-700 mr-1">Q{q.number}.</span>
                             {q.enText || q.hiText || '(Empty question)'}
                           </div>
@@ -486,6 +494,94 @@ export const ChapterManager: React.FC<ChapterManagerProps> = ({
 
                         {isEditing && (
                           <div className="pt-2 border-t border-slate-200 space-y-2 text-xs">
+                            {/* Passage / Directions / Puzzle / DI Graph Block */}
+                            <div className="rounded-md bg-blue-50/70 border border-blue-200 p-2 space-y-1.5">
+                              <div className="flex items-center justify-between">
+                                <span className="font-bold text-blue-900 flex items-center gap-1">
+                                  <BookText className="w-3.5 h-3.5" />
+                                  Passage / Directions / Puzzle / DI Graph (Q{q.number} ke upar)
+                                </span>
+                              </div>
+                              <input
+                                type="text"
+                                value={q.passageTitle || ''}
+                                onChange={(e) =>
+                                  updateQuestion(chap.id, q.id, (old) => ({
+                                    ...old,
+                                    passageTitle: e.target.value,
+                                  }))
+                                }
+                                placeholder="e.g., Directions (1-5): Read the following passage / Study the graph..."
+                                className="w-full rounded border border-blue-200 px-2 py-1 bg-white"
+                              />
+                              <textarea
+                                rows={3}
+                                value={q.passageEn || ''}
+                                onChange={(e) =>
+                                  updateQuestion(chap.id, q.id, (old) => ({
+                                    ...old,
+                                    passageEn: e.target.value,
+                                  }))
+                                }
+                                placeholder="English Passage / Cloze Test / Puzzle / DI Table text..."
+                                className="w-full rounded border border-blue-200 p-1.5 bg-white"
+                              />
+                              <textarea
+                                rows={3}
+                                value={q.passageHi || ''}
+                                onChange={(e) =>
+                                  updateQuestion(chap.id, q.id, (old) => ({
+                                    ...old,
+                                    passageHi: e.target.value,
+                                  }))
+                                }
+                                placeholder="Hindi Passage / निर्देश / पहेली / DI विवरण (Optional)..."
+                                className="w-full rounded border border-blue-200 p-1.5 bg-white"
+                              />
+                              <div className="flex items-center gap-2">
+                                <label className="cursor-pointer inline-flex items-center gap-1 rounded bg-white border border-blue-300 px-2 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100">
+                                  <ImageIcon className="w-3 h-3" />
+                                  {q.passageImageDataUrl ? 'Change DI Graph / Diagram' : 'Upload DI Graph / Chart / Table Image'}
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      const f = e.target.files?.[0];
+                                      if (!f) return;
+                                      const r = new FileReader();
+                                      r.onload = () =>
+                                        updateQuestion(chap.id, q.id, (old) => ({
+                                          ...old,
+                                          passageImageDataUrl: String(r.result || ''),
+                                        }));
+                                      r.readAsDataURL(f);
+                                    }}
+                                  />
+                                </label>
+                                {q.passageImageDataUrl && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateQuestion(chap.id, q.id, (old) => ({
+                                        ...old,
+                                        passageImageDataUrl: '',
+                                      }))
+                                    }
+                                    className="text-[11px] text-red-600 hover:underline"
+                                  >
+                                    Remove Image
+                                  </button>
+                                )}
+                              </div>
+                              {q.passageImageDataUrl && (
+                                <img
+                                  src={q.passageImageDataUrl}
+                                  alt="DI Graph"
+                                  className="max-h-28 rounded border border-blue-200 bg-white object-contain"
+                                />
+                              )}
+                            </div>
                             <div>
                               <label className="font-semibold text-slate-600">English Question</label>
                               <textarea
